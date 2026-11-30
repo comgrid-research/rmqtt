@@ -41,6 +41,7 @@ rmqtt-http-api = { workspace = true, features = ["redb", "sled", "redis", "redis
 rmqtt-counter.workspace = true
 rmqtt-auth-http.workspace = true
 rmqtt-auth-jwt.workspace = true
+rmqtt-auth-opaque.workspace = true
 rmqtt-auto-subscription.workspace = true
 rmqtt-delayed.workspace = true
 rmqtt-shared-subscription.workspace = true
@@ -77,6 +78,7 @@ rmqtt-retainer = { }
 rmqtt-counter = { default_startup = true }
 rmqtt-auth-http = { }
 rmqtt-auth-jwt = { }
+rmqtt-auth-opaque = { immutable = true }
 rmqtt-auto-subscription = { }
 rmqtt-delayed = { }
 rmqtt-shared-subscription = { }

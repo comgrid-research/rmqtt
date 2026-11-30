@@ -1,0 +1,21 @@
+[package]
+name = "rmqtt-auth-opaque"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rmqtt = { workspace = true, features = ["plugin"] }
+anyhow.workspace = true
+async-trait.workspace = true
+dashmap.workspace = true
+log.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["time", "macros", "rt"] }
+deadpool-postgres = "0.14"
+openssl = "0.10"
+postgres-openssl = "0.5"
+tokio-postgres = "0.7"

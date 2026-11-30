@@ -28,6 +28,7 @@ rmqtt-acl = { path = "rmqtt-plugins/rmqtt-acl" }
 rmqtt-web-hook = { path = "rmqtt-plugins/rmqtt-web-hook" }
 rmqtt-auth-http = { path = "rmqtt-plugins/rmqtt-auth-http" }
 rmqtt-auth-jwt = { path = "rmqtt-plugins/rmqtt-auth-jwt" }
+rmqtt-auth-opaque = { path = "rmqtt-plugins/rmqtt-auth-opaque" }
 rmqtt-cluster-broadcast = { path = "rmqtt-plugins/rmqtt-cluster-broadcast" }
 rmqtt-cluster-raft = { path = "rmqtt-plugins/rmqtt-cluster-raft" }
 rmqtt-counter = { path = "rmqtt-plugins/rmqtt-counter" }
@@ -83,6 +84,7 @@ rmqtt-http-api = "0.25.0"
 rmqtt-counter = "0.25.0"
 rmqtt-auth-http = "0.25.0"
 rmqtt-auth-jwt = "0.25.0"
+rmqtt-auth-opaque = "0.25.0"
 rmqtt-auto-subscription = "0.25.0"
 rmqtt-delayed = "0.25.0"
 rmqtt-bridge-egress-kafka = "0.25.0"
