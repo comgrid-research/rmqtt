@@ -505,9 +505,11 @@ impl std::convert::From<SubscriptioRelationsCollector> for SubRelations {
     #[inline]
     fn from(collector: SubscriptioRelationsCollector) -> Self {
         let mut subs = collector.v3_rels;
-        subs.extend(collector.v5_rels.into_iter().map(|(clientid, (topic_filter, opts, sub_ids, group))| {
-            (topic_filter, clientid, opts, sub_ids, group)
-        }));
+        subs.extend(collector.v5_rels.into_iter().map(
+            |((clientid, _), (topic_filter, opts, sub_ids, group))| {
+                (topic_filter, clientid, opts, sub_ids, group)
+            },
+        ));
         subs
     }
 }
@@ -518,8 +520,12 @@ pub type SubscriptioRelationsCollectorMap = HashMap<NodeId, SubscriptioRelations
 #[derive(Debug, Default)]
 pub struct SubscriptioRelationsCollector {
     v3_rels: Vec<SubRelation>,
+    /// MQTT v5.0 matches are deduplicated per `(ClientId, SharedGroup)` so a
+    /// single copy can carry all matching Subscription Identifiers. Overlapping
+    /// filters from different shared groups (or a shared and a non-shared
+    /// subscription) are separate subscriptions and must not be collapsed.
     v5_rels: HashMap<
-        ClientId,
+        (ClientId, Option<SharedGroup>),
         (TopicFilter, SubscriptionOptions, Option<Vec<SubscriptionIdentifier>>, Option<SharedGroupType>),
     >,
 }
@@ -537,14 +543,21 @@ impl SubscriptioRelationsCollector {
             self.v3_rels.push((topic_filter.clone(), client_id, opts, None, group));
         } else {
             //MQTT V5: Subscription Identifiers
+            let group_key = group.as_ref().map(|(group, _, _)| group.clone());
             self.v5_rels
-                .entry(client_id)
-                .and_modify(|(_, _, sub_ids, _)| {
+                .entry((client_id, group_key))
+                .and_modify(|(_, existing_opts, sub_ids, _)| {
+                    // [MQTT-3.3.4-2]: a single copy MUST be delivered with the
+                    // maximum QoS of all matching subscriptions.
+                    existing_opts.merge_matching(&opts);
                     if let Some(sub_id) = opts.subscription_identifier() {
-                        if let Some(sub_ids) = sub_ids {
-                            sub_ids.push(sub_id)
-                        } else {
-                            *sub_ids = Some(vec![sub_id]);
+                        match sub_ids {
+                            Some(sub_ids) => {
+                                if !sub_ids.contains(&sub_id) {
+                                    sub_ids.push(sub_id)
+                                }
+                            }
+                            None => *sub_ids = Some(vec![sub_id]),
                         }
                     }
                 })
@@ -733,6 +746,22 @@ impl SubscriptionOptions {
         match self {
             SubscriptionOptions::V3(opts) => opts.limit_subs.is_some(),
             SubscriptionOptions::V5(opts) => opts.limit_subs.is_some(),
+        }
+    }
+
+    /// Merges another overlapping matching subscription into this one for the
+    /// single-copy MQTT v5.0 delivery path [MQTT-3.3.4-2].
+    ///
+    /// The effective QoS becomes the maximum of both subscriptions, and
+    /// `Retain As Published` stays enabled if either subscription requested
+    /// it.
+    #[inline]
+    pub fn merge_matching(&mut self, other: &SubscriptionOptions) {
+        if other.qos().value() > self.qos().value() {
+            self.set_qos(other.qos());
+        }
+        if let (SubscriptionOptions::V5(this), SubscriptionOptions::V5(other)) = (self, other) {
+            this.retain_as_published |= other.retain_as_published;
         }
     }
 
@@ -1232,6 +1261,15 @@ impl fmt::Debug for LastWill<'_> {
 }
 
 impl LastWill<'_> {
+    /// The Topic Name the Will Message is published to.
+    #[inline]
+    pub fn topic(&self) -> &str {
+        match self {
+            LastWill::V3(lw) => &lw.topic,
+            LastWill::V5(lw) => &lw.topic,
+        }
+    }
+
     #[inline]
     pub fn will_delay_interval(&self) -> Option<Duration> {
         match self {
@@ -1558,7 +1596,11 @@ where
 
                 p.topic = topic.unwrap_or_default();
 
-                if let Some(properties) = &mut p.properties {
+                // A message without properties, e.g. from an MQTT 3.1.1 publisher,
+                // needs them here: once the alias is assigned, the following
+                // messages on this topic carry the alias instead of the topic.
+                if p.properties.is_some() || message_expiry_interval.is_some() || alias.is_some() {
+                    let properties = p.properties.get_or_insert_with(Default::default);
                     properties.message_expiry_interval = message_expiry_interval;
                     properties.topic_alias = alias;
                 }
@@ -1955,6 +1997,20 @@ impl PartialEq<Id> for Id {
 
 impl Eq for Id {}
 
+impl PartialOrd for Id {
+    #[inline]
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Id {
+    #[inline]
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (*self.0).cmp(&*o.0)
+    }
+}
+
 impl std::hash::Hash for Id {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -1997,7 +2053,7 @@ impl<'de> Deserialize<'de> for Id {
 }
 
 /// Internal identifier fields stored behind an `Arc` in `Id`.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, GetSize, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, GetSize, Deserialize, Serialize)]
 pub struct _Id {
     pub node_id: NodeId,
     pub lid: ListenerId,
@@ -2109,7 +2165,7 @@ pub enum Message {
     Subscribe(Subscribe, oneshot::Sender<Result<SubscribeReturn>>),
     Subscribes(Vec<Subscribe>, Option<oneshot::Sender<Vec<Result<SubscribeReturn>>>>),
     Unsubscribe(Unsubscribe, oneshot::Sender<Result<()>>),
-    SessionStateTransfer(OfflineInfo, CleanStart),
+    SessionStateTransfer(Box<OfflineInfo>, CleanStart),
 }
 
 /// Status information for an MQTT session.
@@ -3165,6 +3221,44 @@ pub fn serialize_user_properties(props: &UserProperties) -> HashMap<&str, Value>
     }
 
     result
+}
+
+#[test]
+fn test_id_ord_matches_eq() {
+    use std::cmp::Ordering;
+    use std::collections::BTreeSet;
+
+    let mk = |remote: &str| {
+        Id::new(
+            1,
+            2,
+            Some("127.0.0.1:1883".parse().unwrap()),
+            Some(remote.parse().unwrap()),
+            ClientId::from("client"),
+            Some(UserName::from("user")),
+        )
+    };
+    let a = mk("127.0.0.1:41000");
+    let a2 = a.clone();
+    let b = mk("127.0.0.1:41001");
+
+    assert_ne!(a, b);
+    assert_eq!(a.cmp(&a2), Ordering::Equal);
+    assert_eq!(a.cmp(&b), b.cmp(&a).reverse());
+    assert_ne!(a.cmp(&b), Ordering::Equal);
+
+    // The topic tree stores values in a `BTreeSet<Option<Id>>`: equal ids
+    // dedupe, distinct connections stay separate, and static `None` is
+    // ordered before every `Some`.
+    let mut owners: BTreeSet<Option<Id>> = BTreeSet::new();
+    assert!(owners.insert(Some(a.clone())));
+    assert!(!owners.insert(Some(a2)));
+    assert!(owners.insert(Some(b.clone())));
+    assert!(owners.insert(None));
+    assert_eq!(owners.len(), 3);
+    assert!(owners.first() == Some(&None));
+    assert!(owners.contains(&Some(b)));
+    assert!(owners.contains(&Some(a)));
 }
 
 #[test]

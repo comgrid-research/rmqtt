@@ -487,6 +487,14 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::dollar_topics::*;
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
+    use tests::functional::issue571_acl_matcher::*;
+    use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue575_stray_puback_v311::*;
+    use tests::functional::issue576_resume_order::*;
+    use tests::functional::issue579_acl_placeholder::*;
+    use tests::functional::issue580_acl_takeover::*;
+    use tests::functional::issue582_small_keepalive_window::*;
+    use tests::functional::issue589_takeover_will_v311::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -513,6 +521,14 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::shared_strategies::*;
     use tests::functional::sys_topic::*;
     use tests::functional::topic_rewrite::*;
+    // External security report (2026-12-04): `%c`/`%u` placeholder expansion
+    // and cross-username session takeover. Own fixtures under
+    // `configs/issue-acl-placeholder*` / `configs/issue-session-takeover`.
+    use tests::functional::security_acl_placeholder::*;
+    use tests::functional::security_acl_subscribe_filter::*;
+    use tests::functional::security_session_takeover::*;
+    use tests::functional::security_session_takeover_storage::*;
+    use tests::functional::security_topic_rewrite::*;
 
     let mut suite = TestSuite::new("functional_v311");
     suite.add(ConnectV311Test);
@@ -535,6 +551,10 @@ fn build_functional_v311_suite() -> TestSuite {
     // KeepAlive / PING
     suite.add(KeepAliveV311Test);
     suite.add(KeepAliveTimeoutTest);
+    // GitHub issue #582: keep-alive timer window for Keep Alive < 6 s (and
+    // odd-KA rounding) must stay on the 1.5 x Keep Alive side of the bound.
+    suite.add(Issue582SmallKeepaliveDeadlineV311Test);
+    suite.add(Issue582OddKeepaliveNotClosedEarlyV311Test);
     // Shared subscriptions
     suite.add(SharedSubV311Test);
     // Authentication edge cases
@@ -558,6 +578,7 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(OfflineQueueV311Test);
     // Wildcard publish rejection
     suite.add(PublishWildcardRejectTest);
+    suite.add(TopicNameRejectTest);
     // Dollar topics ($SYS)
     suite.add(DollarTopicsTest);
     // Non-leading `$` levels (GitHub issue #537)
@@ -569,6 +590,8 @@ fn build_functional_v311_suite() -> TestSuite {
     // QoS 2 exactly-once conformance (GitHub issue #456, MQTT 3.1.1)
     suite.add(Qos2ReplayedPublishDedupV311Test);
     suite.add(Qos2PubrelResendOnResumeV311Test);
+    // Issue #595: inbound QoS 2 retransmission after the publisher resumes
+    suite.add(Qos2PublishResendOnResumeDedupV311Test);
     // --- MQTT v3.1.1 spec coverage additions ---
     // CONNECT negative / boundary
     suite.add(ConnectV311SessionPresentFreshTest);
@@ -699,6 +722,15 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(RetainV311RestartRecoveryTest);
     // G28 broker->client QoS 2 break point: no PUBREC -> DUP=1 retransmit
     suite.add(Qos2BrokerToClientNoPubrecV311Test);
+    // Issue #575 (v3.1.1 branch): a stray QoS 1 PUBACK must not complete an
+    // in-flight QoS 2 exchange; the unacknowledged PUBLISH must still be
+    // resent on session resume.
+    suite.add(Issue575StrayPubackResumeControlV311Test);
+    suite.add(Issue575StrayPubackDoesNotCompleteQos2V311Test);
+    // Issue #576 (v3.1.1 branch): unacknowledged QoS 1 inflight messages are
+    // transferred in FIFO order in `to_inflight_messages` but drained with
+    // `Vec::pop()` in `transfer_session_state`, reversing the resend order.
+    suite.add(Issue576Qos1ResumeOrderV311Test);
     // --- P3 optional / low risk (G29-G32) ---
     // G29 65535-byte client id boundary
     suite.add(ConnectV311ClientId65535Test);
@@ -740,6 +772,95 @@ fn build_functional_v311_suite() -> TestSuite {
     // Fixture: configs/plugin-bridge-origin/.
     suite.add(PluginBridgeOriginDetectsMarkersTest);
     suite.add(PluginBridgeOriginIgnoresPlainClientIdTest);
+    // External security report (2026-12-04), findings 1 and 2. Every case
+    // asserts the *secure* behaviour, so it fails until the placeholder
+    // substitution is confined to one literal level and takeover compares the
+    // session's username with the new connection. Fixtures:
+    // configs/issue-acl-placeholder/ (1914), configs/issue-acl-placeholder-user/
+    // (1917), configs/issue-session-takeover/ (1916).
+    suite.add(AclPlaceholderClientIdPlusV311Test);
+    suite.add(AclPlaceholderClientIdSlashV311Test);
+    suite.add(AclPlaceholderClientIdHashV311Test);
+    suite.add(AclPlaceholderUsernamePlusV311Test);
+    suite.add(AclPlaceholderUsernameSlashV311Test);
+    suite.add(AclPlaceholderUsernameHashV311Test);
+    suite.add(AclPlaceholderUsernameAbsentV311Test);
+    suite.add(AclPlaceholderEqClientIdPlusV311Test);
+    suite.add(AclPlaceholderEqCrossClientV311Test);
+    suite.add(AclPlaceholderEqDisconnectResidueV311Test);
+    suite.add(AclPlaceholderEqUsernameV311Test);
+    suite.add(AclPlaceholderCoreAclV311Test);
+    suite.add(AclPlaceholderPublishDeniedV311Test);
+    suite.add(AclPlaceholderAutosubSkippedV311Test);
+    suite.add(AclPlaceholderUsernameEmptyV311Test);
+    suite.add(AclPlaceholderSpecialMixedV311Test);
+    suite.add(AclPlaceholderMultiPlaceholderV311Test);
+    suite.add(AclPlaceholderDollarClientIdV311Test);
+    suite.add(AclSubscribeFilterPlusGrantsHashV311Test);
+    suite.add(AclSubscribeFilterPlusRuleGrantsHashV311Test);
+    suite.add(AclSubscribeFilterDeepPlusGrantsHashV311Test);
+    suite.add(AclSubscribeFilterHashRuleAllowsPlusV311Test);
+    suite.add(SessionTakeoverUsernameMismatchV311Test);
+    suite.add(SessionTakeoverSameUserControlV311Test);
+    suite.add(SessionTakeoverCleanStartAllowedV311Test);
+    suite.add(SessionTakeoverOnlineRefusedV311Test);
+    suite.add(SessionTakeoverRetryAfterRefusalV311Test);
+    suite.add(SessionTakeoverAnonymousMixV311Test);
+    suite.add(SessionTakeoverPasswordRotatedV311Test);
+    suite.add(SessionTakeoverStorageRebuildV311Test);
+    // Finding 1 through `rmqtt-topic-rewrite`: `${clientid}` / `${username}` in
+    // `dest_topic` must be one literal topic level as well.
+    suite.add(TopicRewriteSubscribeClientIdV311Test);
+    suite.add(TopicRewritePublishClientIdV311Test);
+    suite.add(TopicRewriteSubscribeUsernameV311Test);
+    suite.add(TopicRewriteSubscribeClientIdSlashV311Test);
+    suite.add(TopicRewriteSubscribeClientIdHashV311Test);
+    suite.add(TopicRewriteSubscribeUsernamePlusV311Test);
+    suite.add(TopicRewriteSubscribeUsernameHashV311Test);
+    // Issue #573: live CleanSession=1 session taken over with CleanSession=0
+    // must answer session_present=0 and inherit nothing; a live CleanSession=0
+    // session must still be resumed. See issue573_sei0_takeover.rs.
+    suite.add(SessionTakeoverCleanSessionLiveV311Test);
+    suite.add(SessionTakeoverCleanSessionPositiveResumesV311Test);
+    suite.add(SessionTakeoverCleanSessionDisconnectControlV311Test);
+    // Issue #589 (v3.1.1 counterpart): a takeover of a live CleanSession=0
+    // connection must publish the old Will (no Will Delay exists in v3.1.1);
+    // CleanSession=1 takeover control.
+    suite.add(Issue589TakeoverOldCleanSession0WillPublishedV311Test);
+    suite.add(Issue589TakeoverCleanSession1WillPublishedControlV311Test);
+    // Issue #580: a taken-over session's async ClientDisconnected must not
+    // remove the new connection's placeholder grants. Fixture:
+    // configs/issue580-acl-takeover (1928 / 5424, mock auth 19026).
+    suite.add(Issue580AclTakeoverSubCV311Test);
+    suite.add(Issue580AclTakeoverPubCV311Test);
+    suite.add(Issue580AclTakeoverSubUV311Test);
+    suite.add(Issue580AclTakeoverPubUV311Test);
+    suite.add(Issue580AclTakeoverEqStaticControlV311Test);
+    // Tree-entry leak guard for the #580 fix: normal disconnect and takeover
+    // cleanup must remove their own entries (no accumulating ACL tree).
+    suite.add(Issue580AclTreeNoLeakV311Test);
+    // Issue #579 (leftovers from #572): the `ClientConnected` expansion is
+    // spawned, so the first SUBSCRIBE/PUBLISH can race it; and tree entries
+    // from a missed/not-yet-run ClientDisconnected outlive a later
+    // same-ClientId lifecycle. Fixture: configs/issue579-acl-placeholder
+    // (1929 / 5425, mock auth 19027, padded placeholder rule for the race).
+    suite.add(Issue579FirstSubscribeRaceV311Test);
+    suite.add(Issue579FirstPublishRaceV311Test);
+    suite.add(Issue579FirstSubscribeImmediateClientV311Test);
+    suite.add(Issue579SettledControlV311Test);
+    suite.add(Issue579UResidueIsolationV311Test);
+    suite.add(Issue579TreeResidueNotReclaimedV311Test);
+    suite.add(Issue579DisconnectBeforeExpansionNoLeakV311Test);
+    // Plan-B stateless wildcard-placeholder matching coverage: filter
+    // containment (`+` vs `#`, root `$` isolation) and PUBLISH parent-topic
+    // matching, on the same lean race fixture.
+    suite.add(Issue579PlaceholderCoversFilterV311Test);
+    suite.add(Issue579PlaceholderPublishParentMatchV311Test);
+    // Issue #571: rmqtt-acl matcher follow-ups (self-managed brokers,
+    // default config group; MQTT 1961-1963 / gRPC 5461-5463).
+    suite.add(Issue571UserEqAllIsLiteralV311Test);
+    suite.add(Issue571DenyIgnoresPasswordSuperuserV311Test);
+    suite.add(Issue571EmptyEqMatchesEmptyUsernameV311Test);
     suite
 }
 
@@ -946,10 +1067,10 @@ fn build_issue547_suite() -> TestSuite {
 
 /// Standalone transport suite: the G27 TLS / WebSocket cases live here (not
 /// in functional_v311) so they can be run alone without the ~100 other v311
-/// cases, the SPIFFE-username mTLS cases join them (issue #535), the
-/// client-certificate-over-QUIC case joins them (PR #555), and the
-/// WebSocket frame-boundary cases (issue #551) share the same self-managed
-/// `configs/transport-tls` broker:
+/// cases, the SPIFFE-username mTLS cases join them (issue #535), as do the
+/// client-certificate-over-QUIC case (PR #555) and the CRL client-certificate
+/// revocation case, and the WebSocket frame-boundary cases (issue #551) share
+/// the same self-managed `configs/transport-tls` broker:
 ///
 ///     ./target/release/mqtt_harness --workspace . --suites functional_transport
 ///
@@ -963,6 +1084,7 @@ fn build_transport_suite() -> TestSuite {
     use tests::functional::issue551_ws_frames::*;
     use tests::functional::transport_quic_cert::*;
     use tests::functional::transport_tls::*;
+    use tests::functional::transport_tls_crl::*;
     use tests::functional::transport_tls_spiffe::*;
 
     let mut suite = TestSuite::new("functional_transport");
@@ -977,6 +1099,9 @@ fn build_transport_suite() -> TestSuite {
     // the username the CONNECT claims, exactly as on TLS. Red on a broker whose
     // QUIC dispatcher is built without the certificate, green after the fix.
     suite.add(TransportQuicCertSpiffeV311Test);
+    // CRL revocation: a revoked client certificate is refused at the TLS
+    // handshake while a non-revoked one from the same CA connects.
+    suite.add(TransportTlsCrlTest);
     // Frame boundaries (issue #551): the reported reproduction (paho.golang),
     // the same path via an empty WS keepalive Ping, a control frame whose
     // payload must not reach the decoder, and an empty frame between the
@@ -1041,6 +1166,21 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue513_message_lifecycle::*;
     use tests::functional::issue532_connect_ramp_stall::*;
     use tests::functional::issue532_tls_connect_ramp_stall::*;
+    use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue574_negative_pubrec_v5::*;
+    use tests::functional::issue575_stray_puback_v5::*;
+    use tests::functional::issue576_resume_order::*;
+    use tests::functional::issue577_overlap_sub_qos_v5::*;
+    use tests::functional::issue579_acl_placeholder::*;
+    use tests::functional::issue580_acl_takeover::*;
+    use tests::functional::issue582_small_keepalive_window::*;
+    use tests::functional::issue585_disconnect_sei0_takeover::*;
+    use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue588_disconnect_sei_protocol_error_v5::*;
+    use tests::functional::issue589_takeover_will_delay_v5::*;
+    use tests::functional::issue593_no_local_shared_v5::*;
+    use tests::functional::issue594_publish_sub_id_v5::*;
+    use tests::functional::issue596_max_packet_size_boundary::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -1052,16 +1192,19 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::publish_properties_passthrough_v5::*;
     use tests::functional::pubsub_v5::*;
     use tests::functional::qos2_conformance::*;
+    use tests::functional::qos2_conformance_storage::*;
     use tests::functional::qos2_pubrel_resume_collision::*;
     use tests::functional::qos_downgrade_v5::*;
     use tests::functional::reason_code_v5::*;
     use tests::functional::request_problem_info_v5::*;
     use tests::functional::request_response_v5::*;
     use tests::functional::retain_handling_v5::*;
+    use tests::functional::retain_sub_id_v5::*;
     use tests::functional::retain_unavailable_v5::*;
     use tests::functional::retain_v5::*;
     use tests::functional::server_disconnect_v5::*;
     use tests::functional::server_keepalive_v5::*;
+    use tests::functional::session_storage_clean_start_v5::*;
     use tests::functional::session_v5::*;
     use tests::functional::shared_subscription::*;
     use tests::functional::subscribe_identifiers_v5::*;
@@ -1078,6 +1221,16 @@ fn build_functional_v5_suite() -> TestSuite {
     // fixtures; both modules declare their own broker_config/broker_addr.
     use tests::functional::listener_limits::*;
     use tests::functional::message_storage::*;
+    // Issue #558: shared-group membership vs ACL revocation, on the two
+    // `configs/issue558-acl-*` fixtures (own ports 1911 / 1912).
+    use tests::functional::issue558_acl_shared_v5::*;
+    use tests::functional::issue558_restore_shared_v5::*;
+    use tests::functional::issue558_shared_revocation_v5::*;
+    // External security report (2026-12-04), same fixtures as the v3.1.1
+    // cases: the placeholder substitution and the takeover path are shared by
+    // both protocol versions.
+    use tests::functional::security_acl_placeholder::*;
+    use tests::functional::security_session_takeover::*;
 
     let mut suite = TestSuite::new("functional_v5");
     suite.add(ConnectV5Test);
@@ -1126,6 +1279,7 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(FlowControlV5Test);
     // Shared subscriptions
     suite.add(SharedSubV5Test);
+    suite.add(SharedSubNoRetainedV5Test);
     // V5 CONNACK property checks
     suite.add(AssignedClientIdV5Test);
     // Empty ClientId + CleanStart = 0 must be rejected with 0x85 (MQTT-3.1.3-8)
@@ -1147,6 +1301,14 @@ fn build_functional_v5_suite() -> TestSuite {
     // QoS 2 exactly-once conformance (GitHub issue #456)
     suite.add(Qos2ReplayedPublishDedupTest);
     suite.add(Qos2PubrelResendOnResumeTest);
+    // Issue #595: inbound QoS 2 retransmission after the publisher resumes
+    suite.add(Qos2PublishResendOnResumeDedupTest);
+    // Issue #595 through rmqtt-session-storage: the same retransmission after
+    // the broker is restarted and the session is rebuilt from sled.
+    suite.add(Qos2PublishResendAfterRestartDedupStorageTest);
+    // MQTT 5.0 §3.1.2.11.2 + rmqtt-session-storage: a session created with
+    // Clean Start 1 and SEI > 0 is persistent and must survive a broker restart.
+    suite.add(SessionStorageCleanStart1PersistentSessionTest);
     // PUBREL resume packet-id collision (designs/pubrel-resume-inflight-id-collision.md)
     suite.add(Qos2PubrelResumeCollisionTest);
     // --- MQTT v5.0 spec coverage additions ---
@@ -1275,6 +1437,7 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(SessionV5ExpiryCleanupTest);
     // Topic alias edge cases
     suite.add(TopicAliasV5UnknownAliasTest);
+    suite.add(TopicAliasV5FromV311PublisherTest);
     // Wildcard matching edge cases
     suite.add(WildcardV5CaseSensitiveTest);
     suite.add(WildcardV5LeadingSlashTest);
@@ -1305,6 +1468,147 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(PluginLimitMaxTopicLevelsTest);
     suite.add(PluginLimitMaxQosAllowedTest);
     suite.add(PluginLimitSubscriptionFormsTest);
+    // Issue #558: a shared-group member must not starve a plain subscriber on
+    // the same inner filter, the refusal code is 0x80, and the reload trigger
+    // is refused now that `rmqtt-acl` is immutable. Fixtures:
+    // configs/issue558-acl-granted/ (1911) and configs/issue558-acl-revoked/
+    // (1912).
+    suite.add(Issue558SharedMemberVsPlainSubscriberV5Test);
+    suite.add(Issue558SharedSubscribeReasonCodeV5Test);
+    suite.add(Issue558AclReloadRefusedV5Test);
+    suite.add(Issue558AclSeesStrippedFilterV5Test);
+    // Issue #558 on the *restore* path: a persisted shared subscription is
+    // rebuilt from sled without an ACL check, so a revoked member survives the
+    // restart and keeps consuming. Fixtures: configs/issue558-restore-granted/
+    // (1913) and configs/issue558-restore-revoked/ (1914), one sled store.
+    suite.add(Issue558RestoredSharedMemberSurvivesRevocationV5Test);
+    // Issue #558, phase 3 on the same restore path: what the stale membership
+    // costs the *group*. A revoked-but-restored member takes its round-robin
+    // share of the single-copy stream (#1) and, while offline, banks messages
+    // that replay on resume without any SUBSCRIBE (#2) - both ExpectedFail
+    // until restore-time re-authorization lands. #3 is the positive control:
+    // a clean_start reconnect discards the stale session and carol gets the
+    // whole stream. Fixtures: configs/issue558-restore-{granted,revoked}.
+    suite.add(Issue558RevokedMemberSplitsSharedLoadV5Test);
+    suite.add(Issue558RevokedOfflineMemberBanksSharedMessagesV5Test);
+    suite.add(Issue558CleanStartReconnectDropsStaleSharedMemberV5Test);
+    // External security report (2026-12-04): the `%c` case over MQTT 5.0 and
+    // the takeover pair (`0x87` NotAuthorized on refusal). Same fixtures as
+    // the v3.1.1 cases: configs/issue-acl-placeholder/ (1914) and
+    // configs/issue-session-takeover/ (1916).
+    suite.add(AclPlaceholderClientIdPlusV5Test);
+    suite.add(AclPlaceholderUsernameSlashV5Test);
+    suite.add(SessionTakeoverUsernameMismatchV5Test);
+    suite.add(SessionTakeoverSameUserControlV5Test);
+    suite.add(SessionTakeoverCleanStartAllowedV5Test);
+    // Issue #573: Clean Start=0 takeover of a live Session Expiry
+    // Interval=0 (or absent) connection must answer session_present=0 and
+    // inherit nothing; live SEI=60 sessions must still be resumed.
+    suite.add(SessionTakeoverSei0LiveV5Test);
+    suite.add(SessionTakeoverSeiAbsentLiveV5Test);
+    suite.add(SessionTakeoverSei0DisconnectControlV5Test);
+    suite.add(SessionTakeoverSeiPositiveResumesV5Test);
+    // Issue #585: Clean Start=0 takeover racing a DISCONNECT carrying
+    // Session Expiry Interval=0 (old TCP not yet EOF) must answer
+    // session_present=0 and inherit nothing.
+    suite.add(Issue585DisconnectSei0OpenTcpTakeoverV5Test);
+    suite.add(Issue585DisconnectSei0ClosedTcpControlV5Test);
+    suite.add(Issue585DisconnectSeiAbsentTakeoverResumesControlV5Test);
+    suite.add(Issue585DisconnectSei120TakeoverResumesControlV5Test);
+    // Issue #586: an old SEI=0 session ends on takeover, so its delayed Will
+    // is published (MQTT 5.0 section 3.1.4 non-normative note); all three
+    // arms are positive controls.
+    suite.add(Issue586TakeoverOldSei0DelayedWillPublishedControlV5Test);
+    suite.add(Issue586TakeoverWillDelayZeroControlV5Test);
+    suite.add(Issue586TakeoverWillDelayCleanStartControlV5Test);
+    // Issue #588: a DISCONNECT carrying a non-zero Session Expiry Interval on
+    // a CONNECT SEI=0 session is a Protocol Error (section 3.14.2.2.2):
+    // DISCONNECT 0x82 + close, the SEI=0 session is discarded, and the Will
+    // (if any) is still published. Controls: explicit DISCONNECT SEI=0 is
+    // valid, and a non-zero override after CONNECT SEI=60 is legal.
+    suite.add(Issue588DisconnectNonzeroSeiOnSei0V5Test);
+    suite.add(Issue588DisconnectNonzeroSeiOnSeiAbsentV5Test);
+    suite.add(Issue588DisconnectNonzeroSeiReason0x04V5Test);
+    suite.add(Issue588DisconnectNonzeroSeiPreservesWillV5Test);
+    suite.add(Issue588DisconnectExplicitZeroSeiControlV5Test);
+    suite.add(Issue588ConnectSei60DisconnectSei120ControlV5Test);
+    // Issue #589: takeover of a live SEI=60 session with Will Delay = 0 (or
+    // absent) must publish the old Will; only CS=0 + delay>0 suppresses it.
+    // Also pins the CS=1 immediate-publish paths (online and offline) and the
+    // old connection's DISCONNECT 0x8E.
+    suite.add(Issue589TakeoverOldSei60WillDelayZeroV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayAbsentV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayPositiveResumedControlV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayPositiveCleanStartV5Test);
+    suite.add(Issue589OfflineDelayedWillCleanStartTakeoverV5Test);
+    // Issue #582: the v5 server-side keep-alive timer for Keep Alive < 6 s
+    // must stay within 1.5 x Keep Alive like the v3.1.1 one.
+    suite.add(Issue582SmallKeepaliveDeadlineV5Test);
+    // Issue #580: same placeholder-takeover reproduction over MQTT 5.0.
+    suite.add(Issue580AclTakeoverSubCV5Test);
+    suite.add(Issue580AclTakeoverPubCV5Test);
+    // Issue #579: same first-SUBSCRIBE/PUBLISH race over MQTT 5.0.
+    suite.add(Issue579FirstSubscribeRaceV5Test);
+    suite.add(Issue579FirstPublishRaceV5Test);
+    // Issue #574: a v5 PUBREC with Reason Code >= 0x80 completes the QoS 2
+    // delivery — broker MUST NOT send PUBREL and MUST release the out_inflight
+    // slot. Positive control keeps < 0x80 (0x00 / 0x10) answered with PUBREL.
+    suite.add(Issue574PubrecBelow0x80ControlV5Test);
+    suite.add(Issue574NegativePubrecNoPubrelV5Test);
+    suite.add(Issue574NegativePubrecReleasesInflightV5Test);
+    // Issue #575: a stray QoS 1 PUBACK for an in-flight QoS 2 PUBLISH must
+    // not complete the QoS 2 exchange or replenish the Receive Maximum quota.
+    suite.add(Issue575StrayPubackNoAckControlV5Test);
+    suite.add(Issue575StrayPubackDoesNotCompleteQos2V5Test);
+    // Issue #576: unacknowledged QoS 1/2 inflight messages are transferred in
+    // FIFO order in `to_inflight_messages` but drained with `Vec::pop()` in
+    // `transfer_session_state`, reversing the resend order. Angles: QoS 1
+    // graceful resume, acked control, abrupt TCP close, live takeover, QoS 2
+    // UnReceived PUBLISH retransmit, QoS 2 UnComplete PUBREL resend.
+    suite.add(Issue576Qos1ResumeOrderV5Test);
+    suite.add(Issue576Qos1ResumeAckedControlV5Test);
+    suite.add(Issue576Qos1ResumeOrderAbruptV5Test);
+    suite.add(Issue576Qos1TakeoverOrderV5Test);
+    suite.add(Issue576Qos2UnreceivedOrderV5Test);
+    suite.add(Issue576Qos2UncompletePubrelOrderV5Test);
+    // Issue #577: [MQTT-3.3.4-2] overlapping MQTT v5.0 subscriptions must
+    // deliver at the maximum QoS of all matching subscriptions (capped by the
+    // publish QoS). Six angles: canonical exact + `#`, `+` wildcard, three
+    // overlapping filters in both subscription orders, publish QoS ceiling,
+    // Subscription Identifier merging, and two overlapping shared groups.
+    suite.add(Issue577OverlapMaxQosV5Test);
+    suite.add(Issue577OverlapSingleLevelWildcardV5Test);
+    suite.add(Issue577OverlapMultiTierV5Test);
+    suite.add(Issue577OverlapPublishQosCeilingV5Test);
+    suite.add(Issue577OverlapSubscriptionIdsV5Test);
+    suite.add(Issue577OverlapSharedGroupsV5Test);
+    // Issue #596: [MQTT-3.1.2-24] Maximum Packet Size bounds the total packet
+    // size (fixed header + Remaining Length). A forwarded PUBLISH of exactly
+    // the client's limit (or 1-3 bytes below it) is currently discarded as too
+    // large. The two cases exercise a 2-byte fixed header (M=100) and a 3-byte
+    // fixed header (M=200) boundary, each with a calibration control and a
+    // sentinel positive control.
+    suite.add(Issue596MaxPacketSizeBoundaryV5Test);
+    suite.add(Issue596MaxPacketSizeBoundaryHdr3V5Test);
+    // Issue #593: [MQTT-3.8.3-4] No Local=1 on a Shared Subscription is a
+    // Protocol Error (DISCONNECT 0x82 + close [MQTT-4.13.1-1]). Controls:
+    // same shared filter with No Local=0 and a plain filter with No Local=1
+    // must both be granted.
+    suite.add(Issue593NoLocalSharedV5Test);
+    // Issue #594: [MQTT-3.3.4-6] a client PUBLISH carrying a Subscription
+    // Identifier is a Protocol Error (DISCONNECT 0x82) and must not be
+    // forwarded with the publisher's identifier. Control phase publishes
+    // without the property (S1 gets none, S2 gets [7]); the defect phase
+    // publishes with identifier 5 and expects DISCONNECT 0x82 + no delivery.
+    // Cluster (broadcast / raft) variants live in functional_v5_cluster.
+    suite.add(Issue594PublishSubIdV5Test);
+    // Retained-on-subscribe must carry the matching subscription's
+    // Subscription Identifier [MQTT-3.3.4-3]: `_send_retain_messages`
+    // bypasses the live forwarding path, so S2 (identifier 7) receives the
+    // retained message with none; a live control on the same topic already
+    // carries [7]. Cluster (broadcast / raft) variants live in
+    // functional_v5_cluster.
+    suite.add(RetainSubIdV5Test);
     suite
 }
 
@@ -1316,7 +1620,9 @@ fn build_functional_v5_cluster_suite() -> TestSuite {
     use tests::functional::issue532_cluster_connect_ramp_stall::*;
     use tests::functional::issue532_live_cluster::*;
     use tests::functional::issue532_tls_cluster_connect_ramp_stall::*;
+    use tests::functional::issue594_publish_sub_id_v5::*;
     use tests::functional::qos2_pubrel_resume_collision_cluster::*;
+    use tests::functional::retain_sub_id_v5::*;
 
     let mut suite = TestSuite::new("functional_v5_cluster");
     suite.add(Qos2PubrelResumeCollisionClusterTest);
@@ -1338,6 +1644,20 @@ fn build_functional_v5_cluster_suite() -> TestSuite {
     // RMQTT_LIVE_NODES. Entry point: rmqtt-test/docker/issue532-live/run.sh;
     // details in issue532_live_cluster.rs.
     suite.add(Issue532LiveClusterTest);
+    // Issue #594 in cluster form: the same client->server Subscription
+    // Identifier defect, run against a two-node broadcast cluster (1886/1887)
+    // and a three-node raft cluster (1888/1889/1890). Subscribers on node 1,
+    // publisher on node 2; both cases own their nodes, so --no-broker is
+    // expected (the ports do not overlap the default broker). Details in
+    // issue594_publish_sub_id_v5.rs.
+    suite.add(Issue594PublishSubIdClusterBroadcastV5Test);
+    suite.add(Issue594PublishSubIdClusterRaftV5Test);
+    // Retained-on-subscribe Subscription Identifier (follow-up to #594), same
+    // cluster shapes: the cases copy the fixture node configs into
+    // target/retain-subid-cluster/ with rmqtt-retainer enabled, publish the
+    // retained message on node 2, and subscribe on node 1.
+    suite.add(RetainSubIdClusterBroadcastV5Test);
+    suite.add(RetainSubIdClusterRaftV5Test);
     suite
 }
 
@@ -1363,6 +1683,8 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     use tests::chaos::packet_loss::*;
     use tests::chaos::restart::*;
     use tests::functional::cluster_session_restart::*;
+    use tests::functional::qos2_conformance_cluster::*;
+    use tests::functional::security_session_takeover_cluster::*;
     use tests::functional::session_restart_stress::*;
     use tests::functional::session_storage_expired_cleanup::*;
     use tests::functional::session_storage_expired_cleanup_edge::*;
@@ -1378,6 +1700,13 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     // cluster-broadcast and cluster-raft variants.
     suite.add(ClusterBroadcastRestartSessionRoutingTest);
     suite.add(ClusterRaftRestartSessionRoutingTest);
+    // External security report (2026-12-04), finding 2, cluster path: a
+    // cross-node takeover can only be refused through the kick's `OfflineInfo`
+    // (B2), because `entry.session()` is `None` for a remote session.
+    suite.add(SecuritySessionTakeoverClusterB2V311Test);
+    // Issue #595 via cross-node session takeover: the inbound QoS 2 Packet
+    // Identifier must travel in `OfflineInfo` over the cluster link.
+    suite.add(Qos2PublishResendOnResumeDedupClusterTest);
     // Whole-cluster restart variants (all nodes stopped, then brought back
     // up in order): broadcast and raft.
     suite.add(ClusterWholeRestartSessionRoutingBroadcastTest);

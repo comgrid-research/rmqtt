@@ -165,6 +165,45 @@ configs/
   plugin-topic-rewrite/      # 主题重写：publish + subscribe 规则（1938 / 5408）
   plugin-p2p/                # p2p-messaging 前缀与后缀两种形态（1939 / 5409）
   plugin-bridge-origin/      # bridge-origin 标记识别，文件日志（1940 / 5410）
+  issue558-acl-granted/      # issue #558：撤销前的授权清单——同一内层 filter 上普通
+                             # 订阅者 vs $share 成员（1911 MQTT / 5411 gRPC / 6061 http-api）
+  issue558-acl-revoked/      # issue #558：撤销后的规则集——普通与共享形式同为 SUBACK 0x80
+                             # （1912 / 5412 / 6062）
+  issue558-restore-granted/  # issue #558 的 restore 路径阶段 1：授权仍在，会话落 sled
+                             # （1913 / 5413 / 11913）
+  issue558-restore-revoked/  # 阶段 2：同一 sled 目录、同一监听地址，bob 已撤销（1913）；
+                             # 阶段 3 复用这一对夹具量化陈旧成员的代价（摊分负载、
+                             # 离线囤积），并附一个 clean_start 正向对照
+  issue-acl-placeholder/     # 2026-12-04 安全报告：报告者 `dev/%c/#` 规则集原样，
+                             # 两个具名账号、禁用匿名（1914 MQTT / 5415 gRPC）
+  issue-acl-placeholder-user/  # 同一缺陷走 `%u`：`ipaddr` Connect 规则放行，
+                             # 让客户端自选的 username 能命中 `user/%u/#`（1917 / 5417）
+  issue-session-takeover/    # 2026-12-04 安全报告：每账号 `home/<user>/#` + `deny all`，
+                             # 持久会话，用于跨用户名会话接管复现（1916 / 5416）
+  issue-acl-core-placeholder/  # 内置 ACL 路径：只启 `rmqtt-auth-http`，mock 后端返回
+                             # `dev/${clientid}/#` + `deny all`，由 `AuthInfo` 里的规则
+                             # 数组决定（1918 / 5418，mock 鉴权在 19018）
+  issue-acl-autosub/         # 自动订阅路径：只启 `rmqtt-auto-subscription`，规则为
+                             # `as/${clientid}/#`，`+` 的 client id 必须被跳过
+                             # （1919 / 5419）
+  issue-session-takeover-anon/     # 缺陷②边界：CONNECT 全放行 + `home/#` 全授权，
+                             # 只有用户名比较能拒绝"匿名↔具名"接管（1920 / 5420）
+  issue-session-takeover-rotate/   # 缺陷②边界：`alice` 可带任意密码连接（凭证轮换），
+                             # 同用户名必须仍能恢复会话（1921 / 5421）
+  issue-session-takeover-storage/  # 缺陷②的重启面：sled 持久会话，由
+                             # `rebuild_offline_sessions` 重建（1922 / 5422）
+  issue-topic-rewrite-placeholder/ # 缺陷①的主题重写面：`sraw/#`/`praw/#` →
+                             # `x/${clientid}/y`、`uraw/#` → `u/${username}/y`，
+                             # 以及占位符置末的 `wraw/#` → `w/${clientid}`、
+                             # `hraw/#` → `h/${username}`（1923 / 5423）
+  issue-acl-wildcard-escalation/ # 2026-12-15 安全报告：`news/+` 规则不得放行
+                             # `news/#` 订阅请求（1942 / 5442）
+  issue580-acl-takeover/     # issue #580：占位符 tree 条目归属 session.id；
+                             # auth-http mock 挂起旧 Will ACL 检查（1928 / 5424，mock 19026）
+  issue579-acl-placeholder/  # issue #579：占位符残留/泄漏夹具
+                             # （1929 / 5425，mock auth 19027）
+  issue579-acl-race/         # issue #579：占位符首包竞态夹具
+                             # （1927 / 5426，仅 rmqtt-acl）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -214,17 +253,17 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（132 个用例）— MQTT 3.1.1
+### functional_v311（198 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
 | 连接 | `connect_v311` / `empty_client_id` / `multiple_connections` / `session_present_fresh` / `wrong_protocol_name` / `unsupported_level` / `reserved_flag` / `second_connect` [MQTT-3.1.0-2] / `long_client_id` / `client_id_65535` / `assigned_client_id` / `invalid_utf8_client_id` / `invalid_utf8_username` / `invalid_utf8_will_topic` / `username_flag_mismatch` / `password_flag_mismatch` / `will_flag_zero_but_qos_set` / `will_qos3` / `will_not_fire_on_rejected_connect` |
-| 发布/订阅 | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
-| QoS 2 / 恢复 | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` |
+| 发布/订阅 | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `topic_name_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
+| QoS 2 / 恢复 | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` / `issue575_stray_puback_resume_control_v311` / `issue575_stray_puback_does_not_complete_qos2_v311`（issue #575：stray QoS 1 PUBACK 不得结束在途 QoS 2 交换；会话恢复仍须以 DUP=1 原 packet id 重发未确认的 QoS 2 PUBLISH） |
 | 保留消息 | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | 遗嘱消息 | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
-| Keep Alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` |
-| 会话 | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` |
+| Keep Alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` / `issue582_small_keepalive_deadline_v311` / `issue582_odd_keepalive_not_closed_early_v311`（issue #582：KA < 6s 的静默连接在 `[1.5 x KA, ceil(1.5 x KA) + 余量]` 内关闭，奇数 KA 不得早于 1.5 倍界限关闭） |
+| 会话 | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6]（issue #573：存活 CleanSession=1 被 CleanSession=0 接管必须 `session_present = 0`、不继承旧订阅）/ `takeover_cleansession_positive_resumes_v311`（存活 CleanSession=0 仍 `session_present = 1` 并继承订阅）/ `takeover_cleansession_disconnect_control_v311` / `issue589_takeover_old_clean_session0_will_published_v311` / `issue589_takeover_clean_session1_will_published_control_v311`（issue #589：接管存活 CleanSession=0 连接必须发布旧 Will——v3.1.1 无 Will Delay；CleanSession=1 控制臂同样发布） |
 | 通配符 | `wildcard_plus` / `hash` / `case_sensitive` / `leading_slash` / `hash_not_last` / `overlap` / `empty_levels` |
 | 认证 / $SYS / 共享订阅 | `auth_empty_client_id_fail` / `auth_connect_disconnect_sequence` / `dollar_topics` / `dollar_topics_non_leading_v311` [MQTT-4.7.2-1] / `shared_sub_v311` |
 | 边界 | `max_client_id` / `long_topic` / `empty_payload` / `large_payload` / `special_chars_topic` / `rapid_subscribe` / `remaining_length_max` |
@@ -241,15 +280,18 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 主题重写（`plugin-topic-rewrite`） | `plugin_topic_rewrite_publish_action` —— 发布到 `rw/pub/a/b` 后订阅方收到的是 `rw/out/a/b`，原主题不再路由；`plugin_topic_rewrite_subscribe_action` —— `rw/sub/old/y` 与其 `$share/g/rw/sub/old/y` 形态都被重写为 `rw/sub/new/y`（hook 拿到的 filter 已剥掉 `$share/<group>/`） |
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
+| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符授权（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接已生效；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 无状态占位符匹配看门：任何连接都不得向 `rule.topics.tree` 写入占位符分支（只可见静态 `static/#` 对照分支） |
+| Issue #571 ACL 匹配器收尾（自管 broker，1961–1963 / 5461–5463） | `issue571_user_eq_all_is_literal_v311` —— 单独的 `"all"` 是 `User::All`，而 `{ user = { eq = "all" } }` 只匹配字面用户名 `all`；`issue571_deny_ignores_password_superuser_v311` —— `deny` 规则静默忽略 `password` / `superuser`（锁定当前行为）；`issue571_empty_eq_matches_empty_username_v311` —— 空 `eq` 只匹配零长用户名 |
+| Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
 
-### functional_v5（120 个用例）— MQTT 5.0
+### functional_v5（173 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
 | 连接 / CONNACK | `connect_v5` / `connect_v5_reason_codes` / `connect_v5_session_present_fresh` / `connect_v5_wrong_protocol_name` / `connect_v5_unsupported_level` / `connect_v5_reserved_flag` / `connect_v5_second_connect` / `connect_v5_client_id_too_long` / `connect_v5_auth_method_rejected` (0x8C) / `connack_capabilities_v5` / `connack_receive_max_echo_v5` / `connack_assigned_client_id_v5` / `assigned_clientid_v5` / `v5_empty_clientid_cleanstart0_rejected` |
 | 连接反向（🐞 expected-fail） | `connect_v5_will_flag_zero_but_qos_set` / `connect_v5_will_flag_zero_but_retain_set` [MQTT-3.1.2-11/12] —— 已登记 broker 缺陷 |
 | 发布/订阅 | `pubsub_v5_qos0` / `pubsub_v5_qos1` / `pubsub_v5_qos2` / `pubsub_v5_qos1_ordering` / `qos_downgrade_v5_matrix` / `publish_properties_passthrough_v5` |
-| 会话 | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` |
+| 会话 | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` / `session_takeover_sei0_live_v5` [MQTT-3.1.4-3 / MQTT-4.1.0-2]（issue #573：显式 SEI=0 的存活会话被 CleanStart=0 接管必须 `session_present = 0` 且不继承订阅）/ `session_takeover_sei_absent_live_v5`（SEI 属性缺省，见 3.1.2.11.2）/ `session_takeover_sei0_disconnect_control_v5` / `session_takeover_sei_positive_resumes_v5`（存活 SEI=60 会话仍 `session_present = 1` 并继承订阅） |
 | 拆除时的服务端 DISCONNECT | `takeover_sends_disconnect_0x8e_v5` [MQTT-3.1.4-3] —— **已修复并转为 PASS**（见下方说明）：v5 DISCONNECT 在 sink 写半端仍然打开时发出，被接管的客户端先收到 Reason Code 0x8E，之后才关闭连接 |
 | 流控 | `flow_control_v5` / `flow_control_v5_inflight_cap_strict` |
 | 流控反向（🐞 expected-fail） | `flow_control_v5_receive_max_violation` [MQTT-4.9.0-1/2] —— 已登记 broker 缺陷（无 DISCONNECT 0x93） |
@@ -257,18 +299,23 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 共享订阅 | `shared_sub_v5` / `shared_sub_v5_malformed_filter` |
 | 保留处理 | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
 | 消息过期 | `publication_expiry_v5` / `message_expiry_v5_forwarded` / `message_expiry_v5_queued_drop` |
-| 遗嘱 | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` |
-| 报文大小 / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `server_keepalive_v5` |
+| 遗嘱 | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` / `issue586_takeover_old_sei0_delayed_will_published_control_v5` / `issue586_takeover_will_delay_zero_control_v5` / `issue586_takeover_will_delay_clean_start_control_v5`（issue #586：旧 SEI=0 会话在接管时结束，因此延迟 Will 必须发布）/ `issue589_takeover_old_sei60_will_delay_zero_v5` / `issue589_takeover_old_sei60_will_delay_absent_v5` / `issue589_takeover_old_sei60_will_delay_positive_resumed_control_v5` / `issue589_takeover_old_sei60_will_delay_positive_clean_start_v5` / `issue589_offline_delayed_will_clean_start_takeover_v5`（issue #589：接管存活 SEI=60 且 Will Delay 为 0/缺省时必须发布旧 Will，精确臂同时断言 `DISCONNECT 0x8E`；仅 CleanStart=0 + 可恢复会话 + Will Delay > 0 才抑制；CleanStart=1 与离线待发 Will 均立即发布） |
+| 报文大小 / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `issue596_publish_at_max_packet_size_v5` / `issue596_publish_at_max_packet_size_hdr3_v5`（issue #596：Maximum Packet Size 约束的是整包总长，因此转发 PUBLISH 恰等于上限、或按固定头长度低 1~3 字节时必须投递而非丢弃；两条用例都会用 calibration 实测转发开销，并断言 M+1 仍被丢弃）/ `server_keepalive_v5` |
 | 请求/响应与属性 | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | 订阅选项 | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | 保留消息 | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
-| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` |
+| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` / `issue574_pubrec_below_0x80_control_v5` / `issue574_negative_pubrec_no_pubrel_v5` [MQTT-4.3.3-4/9, MQTT-4.4.0-2] / `issue574_negative_pubrec_releases_inflight_v5`（issue #574：PUBREC >= 0x80 即结束交换——不得回 PUBREL 且释放 out_inflight 槽位；0x00 / 0x10 仍须回 PUBREL） / `issue575_stray_puback_no_ack_control_v5` / `issue575_stray_puback_does_not_complete_qos2_v5`（issue #575：stray QoS 1 PUBACK 不得完结在途 QoS 2 交换、不得释放 Receive Maximum 额度） |
 | 通配符 | `wildcard_v5_case_sensitive` / `wildcard_v5_leading_slash` |
 | 原因码（MAY 级） | `reason_code_v5_puback_no_matching_subscribers` / `reason_code_v5_unsuback_no_subscription` —— 断言合法原因码（0x00 或 0x10 / 0x11） |
 | 响应/问题信息（info） | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` —— 记录型观察，不计成败 |
 | 协议错误 | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | 断开原因码 | `disconnect_reason_v5` |
-| Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过） |
+| Issue #588（CONNECT SEI=0 会话上的非法 DISCONNECT 会话过期覆盖） | `issue588_disconnect_nonzero_sei_on_sei0_v5` / `issue588_disconnect_nonzero_sei_on_sei_absent_v5` / `issue588_disconnect_nonzero_sei_reason_0x04_v5` —— 当 CONNECT 的 Session Expiry Interval 为 0（显式写 0 或属性缺省）时，DISCONNECT 携带非 0 Session Expiry Interval（任意 Reason Code、任意非 0 值）属于协议错误（3.14.2.2.2）：broker 必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]，且该 SEI=0 会话被丢弃 [MQTT-4.1.0-2]；`issue588_disconnect_nonzero_sei_preserves_will_v5` —— 非法报文不是有效 DISCONNECT，Will 必须照常发布 [MQTT-3.1.2-8]；正控：`issue588_disconnect_explicit_zero_sei_control_v5`（CONNECT SEI=0 + DISCONNECT SEI=0 合法）与 `issue588_connect_sei60_disconnect_sei120_control_v5`（CONNECT SEI=60 下非 0 覆盖合法，会话保留且离线消息可投递） |
+| Issue #585（与 DISCONNECT SEI=0 竞速的接管） | `issue585_disconnect_sei0_open_tcp_takeover_v5` —— SEI=60 会话发送 DISCONNECT rc=0x00 + SEI=0 后保持 TCP 打开，接管关闭该连接时会话即结束 [MQTT-3.1.4-3 / MQTT-3.1.2-11.2]：CleanStart=0 接管必须回答 session_present=0 且不继承订阅 [MQTT-3.2.2-3]；`issue585_disconnect_sei0_closed_tcp_control_v5` —— 同一场景但 DISCONNECT 后立刻关 TCP；恢复正控：`issue585_disconnect_sei_absent_takeover_resumes_control_v5`（DISCONNECT 不带 SEI 属性时沿用 CONNECT SEI=60，接管必须回答 session_present=1 并投递）与 `issue585_disconnect_sei120_takeover_resumes_control_v5`（合法 SEI=120 覆盖仍可恢复） |
+| Issue #593（共享订阅上的 No Local） | `issue593_no_local_shared_v5` —— 对 `$share/<group>/<topic>` 设置 No Local = 1 属于协议错误 [MQTT-3.8.3-4]，必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]；正控为同一共享 filter 且 No Local = 0、以及普通 filter 且 No Local = 1，二者均应被授予 |
+| Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过）/ `issue582_small_keepalive_deadline_v5`（issue #582：KA < 6s 时 v5 服务端保活定时器同样在 1.5 倍 KA 内关闭） |
+| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` —— 占位符 tree 接管竞态的 MQTT 5.0 面（订阅与发布）；同一个 Will ACL 挂起机制 |
+| Issue #579（`issue579-acl-race`） | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` —— MQTT 5.0 首包 SUBSCRIBE/PUBLISH 竞态（原始 TCP 流水线） |
 | 消息生命周期（issue #513） | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] —— **已修复并转为 PASS**（发出的 `Message Expiry Interval` 会扣除其在保留存储中的停留时间）；`message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] —— **已修复并转为 PASS**（未完成的 QoS 2 交换不再被消息过期删除）；`oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] —— 同一缺陷在「排队投递」与「保留消息」两条路径上的表现，**已修复并转为 PASS**；见下方说明 |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable`（在 `functional_v5@retain-disabled` 子套件中真正执行） |
 | 连接抖动防护（`flapping` 配置） | `flapping_ban_v5` —— 前 3 次 CONNECT 全部 0x00；第 4 次起被拒并返回 **0x8A**（Banned），同时 `$SYS/brokers/{node}/flapping/banned` 收到 `"dimension":"clientid"` / `"count":4` 的通告；等待 `ban_time` 到期后一次连接即通过（验证触发封禁时已丢弃窗口，不会「解封即复封」） |
@@ -276,22 +323,81 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 门禁观察者（`flapping-order` 配置） | `flapping_observer_order_v5` —— 发出 4 次（`max_count`）CONNECT，第 4 次被拒（0x8A）；`GET /api/v1/metrics/1` 的 `client_connect` 增量必须恰为 4（**含被拒那一次**）。拒绝返回 `proceed = false` 会截断 `ClientConnect` 链，所以门禁必须位于 `Priority::MAX` 的观察者（`rmqtt-counter` / `rmqtt-web-hook`）之下——门禁若先跑，counter 就看不到被拒的 CONNECT，用例即失败 |
 | 消息存储（`plugin-msg-store` 配置） | `plugin_msg_store_replays_to_later_subscriber` —— **无人订阅时**发布的消息，在之后某客户端订阅时被重放（`storage.type = "ram"`，fixture 不加载 retainer），且重放副本带 `message_expiry_interval <= 60`；`plugin_msg_store_drops_expired_message` —— `Message Expiry Interval = 1s` 的消息 2.5s 后不再出现，随后用一条正向对照发布证明订阅一直是通的 |
 | 监听器配额与 `$limit`/`$exclusive`（`plugin-limits` 配置） | `plugin_limit_max_subscriptions` —— 单会话第 3 个 filter 在 SUBACK 被拒且永不匹配，同时已授予的 filter 仍照常投递；`plugin_limit_max_topic_levels` —— 4 层 filter 被拒、3 层通过；`plugin_limit_max_qos_allowed` —— QoS 2 请求被**降级授予 QoS 1**（SUBACK 0x01）并按 QoS 1 投递；`plugin_limit_subscription_forms` —— `$limit/1/lk/x` 与 `$exclusive/lk/y` 各只允许一个订阅者（第二个被拒），且前缀被剥离，因此发布的是裸主题。被拒一律断言为"未授予 + 无路由效果"，因为 `Session::subscribes_v5` 目前把逐 filter 错误统一折叠成 `UnspecifiedError`（0x80）而非 `QuotaExceeded`（0x97） |
+| ACL 撤销与共享组成员（`issue558-acl-granted` / `issue558-acl-revoked` 配置，issue #558） | `issue558_shared_member_does_not_starve_plain_subscriber_v5` —— Alice 持普通 filter、Bob+Carol 持同一内层 filter 的 `$share/g/...` 形式；4 次发布实测为 `alice=4, bob+carol=4`（每条消息恰好一份、两个成员都被用到），即共享成员抢不走普通订阅者的副本；`issue558_shared_subscribe_reason_code_v5` —— 撤销后 Bob 的共享与普通 filter **同为 0x80**（`UnspecifiedError`，`rmqtt-acl` 只有这一个失败码；135 只来自核心 `AuthInfo` 规则），而 `public/#` 与 Alice 的共享 filter 仍被授予；`issue558_acl_reload_refused_v5` —— `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` 返回 **503**（插件注册为 immutable）且不替换规则；`issue558_acl_sees_stripped_filter_v5` —— 只写 `$share/g/...` 的授权不生效，因为 hook 拿到的是剥离后的内层 filter |
+| restore 期重新鉴权（`issue558-restore-granted` / `issue558-restore-revoked` 配置，issue #558，🐞 expected-fail） | `issue558_restored_shared_member_survives_revocation_v5` —— bob 在授权仍在时订阅 `$share/g/...`（`clean_start = 0`、SEI 3600），随后 broker 用**撤销后**的规则集、同一 sled 目录与同一监听地址重启；bob 以 `session_present = 1` 重连，新发 SUBSCRIBE 被 0x80 拒绝，却仍收到**全部 4/4** 条共享消息。订阅经 `rebuild_offline_sessions` 的 `router.add` 回来（不经 ACL），而 `session_present = 1` 的客户端不会重发订阅。alice 自己的 4 份普通副本照收，所以丢的是组里的工作项，不是她的投递；`issue558_revoked_member_splits_shared_load_v5` —— 同一次重启，但把「有权收的人」也放进组里：`carol` 在新规则下被授权订阅同一内层 filter，重启后加入同一共享组，于是泄漏被量化为**丢掉的工作项**而非「收到了几条」——4 次发布实测为 `alice=4、carol=2、bob=2`，单副本流的一半落在已撤销授权的成员手里；`issue558_revoked_offline_member_banks_shared_messages_v5` —— bob 全程不重连，仅凭被重建的订阅，broker 就把共享消息**全部 4/4** 存进他的离线队列并在 resume 时重放，期间没有任何一次 SUBSCRIBE 被新规则校验；`issue558_clean_start_reconnect_drops_stale_shared_member_v5` —— 正向对照（非 expected-fail）：以 `clean_start = 1` 重连（等价于调用 `DELETE /api/v1/clients/{clientid}`）丢弃陈旧会话，bob 新发 SUBSCRIBE 被 0x80 拒绝，carol 独占全部 4 份 |
 
 > **expected-fail 用例（🐞）**：完整执行，但断言 broker 尚未实现的行为（已登记的
 > 合规缺口）。失败记为 `EXPECTED-FAIL`，不计入套件失败；broker 合规后会浮出为
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 120 个用例：默认配置组运行其中 107 个，其余 13 个因需要不同的
-> broker 配置，构建时按配置拆分为 8 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 173 个用例：默认配置组运行其中 143 个，其余 30 个因需要不同的
+> broker 配置，构建时按配置拆分为 16 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
-> `functional_v5@plugin-msg-store`（2）与 `functional_v5@plugin-limits`（4）。
-> 全量 `--suites functional_v5 --workers 1` 运行的汇总为
-> `Total: 120 | Passed: 114 | Failed: 0 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
-> —— 已无裸失败；最后那处红灯 `topic_alias_v5_over_max`，在服务端开始执行自己广播出去的
-> Topic Alias Maximum 之后转为 PASS（见下方说明）。
+> `functional_v5@plugin-msg-store`（2）、`functional_v5@plugin-limits`（4）、
+> `functional_v5@issue558-acl-granted`（3）、`functional_v5@issue558-acl-revoked`（1）、
+> `functional_v5@issue558-restore-granted`（4）、
+> `functional_v5@issue-acl-placeholder`（1）、
+> `functional_v5@issue-acl-placeholder-user`（1）与
+> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）、
+> `functional_v5@issue580-acl-takeover`（2，issue #580 占位符 tree 接管用例），
+> 以及 `functional_v5@issue579-acl-race`（2，issue #579 占位符首包竞态/泄漏用例）。
+> 全量 `--suites functional_v5` 的汇总为
+> `Total: 173 | Passed: 164 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> —— issue #585 的 4 个用例在修复后全部通过；issue #586 用例
+> （`issue586_takeover_old_sei0_delayed_will_published_control_v5`）已改为正控：
+> 旧 SEI=0 会话在接管理结束，延迟 Will 必须发布（MQTT 5.0 3.1.4 非规范注）；issue #589 的
+> 5 个接管 Will 用例在修复后全部通过；issue #588 的 6 个非法 DISCONNECT 会话过期用例在修复后
+> 全部通过；15 个占位符复现
+> 与 3 个接管复现全部通过（见下），`topic_alias_v5_over_max` 也在服务端开始执行自己
+> 广播出去的 Topic Alias Maximum 之后转绿。
+
+> **安全报告复现用例（外部报告，2026-12-04、2026-12-13 与 2026-12-15）。** 共 43 个：`functional_v311` 37 个、
+> `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住报告结论：`security_acl_placeholder_*`（27 个）证明
+> `%c`/`%u` 的值若恰好是通配级（`+`，末级的 `#`，或 `/` 分段后某段为 `+`）、含 `/`、
+> 级内混有 `+`/`#`（`a+b`）、或缺值/空串，会把"每设备一条"的规则放大/折叠到别人的子树 ——
+> **读与写两侧都覆盖**，路径含 filter、`eq`、多占位符、`$` 前缀身份、内置 ACL 的
+> `${clientid}`、自动订阅的 `${clientid}`，以及主题重写的 `${clientid}`/`${username}`
+> （`rmqtt-topic-rewrite` 的 `dest_topic`，拼出来的值本身就是改写后的 filter/topic）。
+> 后续报告（2026-12-13，`rmqtt/rmqtt#572`）补了三个针对 `eq` 形式**作用域**的用例：
+> 带 `%c`/`%u` 的 `eq` 规则按客户端展开后，结果被写进规则级的共享精确匹配集合，
+> 于是别的客户端能继承它展开出的精确主题（订阅与发布两侧），而且该条目在产生它的客户端
+> 断开后仍然存在（`security_acl_placeholder_eq_cross_client_v311`、
+> `_eq_disconnect_residue_v311`、`_eq_username_v311`，第一条还保留静态 `eq` 条目作
+> 正向对照，证明修复没有把静态规则一并收窄）。**这 27 个已修复并通过**：替换值不是单个字面级时拒绝替换（该规则不匹配
+> 任何主题 / 该条自动订阅被跳过），由后面的 `deny` 兜底决定（返回错误反而会让整批规则被
+> 丢弃、`AuthInfo` 为空）；带占位符的 `eq` 条目改为在授权检查时
+> 按请求方即时展开比对、不落存储，只对产生它的客户端生效。
+> 新报告（2026-12-15）补了四个订阅通配符升权用例：规则 `news/+` 不得放行请求
+> `news/#`（以及 `+` 对 `#`、`news/+/+` 对 `news/+/#`），规则 `news/#` 仍须允许更窄的
+> `news/+`、拒绝 `other/#`（`security_acl_subscribe_filter_*_v311`）。**这四个也已修复并通过**：
+> 订阅 ACL 改为判断请求 filter 是否被规则 filter 覆盖（`TopicTree::covers_filter`），
+> 发布 ACL、`eq` 精确条目与占位符展开不变。
+> `security_session_takeover_*`（12 个：4 个复现 —— 两个协议的离线接管、在线接管、拒绝后重连
+> —— 加两个协议的 `clean_session = 1` 边界锁、2 个 `*_same_user_control_*` 正向对照、
+> 匿名↔具名一对、密码轮换锁、**重启后由 `rebuild_offline_sessions` 从 sled 重建的会话**，
+> 以及 `chaos` 里一条**跨节点**用例（会话在另一节点，用户名只能来自 kick 返回的
+> `OfflineInfo`，即 B2））证明不同用户名接管持久会话时 broker 曾回
+> `session_present = 1` 并交出前一个用户的离线与后续消息 —— **已修复**：现在在 `kick`
+> **之前**就以 `0x05`（v3.1.1）/`0x87`（v5）拒绝，在线会话不会被断开、已存会话也不被破坏；
+> `clean_start = 1` 仍允许接管但不交接任何状态；同用户（含换密码）的对照照常恢复。
+> 夹具：`configs/issue-acl-placeholder/`（MQTT 1914）、
+> `configs/issue-acl-placeholder-user/`（1917）、
+> `configs/issue-acl-core-placeholder/`（1918 + mock 鉴权 19018）、
+> `configs/issue-session-takeover/`（1916）、
+> `configs/issue-acl-autosub/`（1919）、
+> `configs/issue-session-takeover-anon/`（1920）与
+> `configs/issue-session-takeover-rotate/`（1921），以及
+> `configs/issue-acl-wildcard-escalation/`（1942）。
+
+> **issue #580 跟进（2026-12-22）**：`configs/issue580-acl-takeover/` 下新增
+> `functional_v311` 6 例与 `functional_v5` 2 例，覆盖占位符 tree 归属竞态：
+> 被接管连接异步执行的 `ClientDisconnected` 曾删除新连接的 `Some(client_id)`
+> 条目，现将条目归属改为完整连接 `Id`（`session.id`）。mock `rmqtt-auth-http`
+> 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接展开完成；
+> `issue580_acl_tree_no_leak_v311` 额外守护 tree 清理不泄漏条目。修复后 8 例全部通过。
 
 > **issue #513 相关的四个用例刻意不标 expected-fail（🐞）。** 它们各自断言规范要求
 > 的行为：保留消息的 `Message Expiry Interval` 必须扣除其在保留存储中的停留时间
@@ -433,7 +539,9 @@ QoS 2、150 KiB），速率逐渐衰减、消息积压、单机 32 GiB OOM；仅
 熔断 mutex 内重新遍历整个窗口。
 
 两类窗口跑**完全相同的负载形状**、各出两个用例，报告读起来就是一组 A/B：`TimeBased` 的两个
-是复现（修好前一直红），`CountBased` 的两个是正向对照（必须绿）。
+是复现（修好前一直红），`CountBased` 的两个是正向对照（必须绿）。注意 0.25.0 起**发布默认值
+已是 `CountBased`**，因此 `TimeBased` 两例守护的是一个仍受支持但不再推荐的选项，而不再描述
+"默认配置"（镜像默认值一旦漂移，`shipped_defaults_conflict()` 会让这两例直接报错）。
 
 | 用例 | 窗口 | 负载 | 断言 |
 |------|------|------|------|
@@ -513,3 +621,17 @@ rmqtt-test/
 ## 📄 许可证
 
 MIT OR Apache-2.0
+
+> **issue #579 跟进（2026-12-23）**：占位符规则（`%c`、`%u`）改为请求时无状态匹配
+> （与 `eq_placeholders` 一致），不再在 `ClientConnected` 展开写入规则 `TopicTree`，
+> 因此没有首包竞态，也没有按连接残留的树条目需要清理。用例：
+> `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` /
+> `issue579_first_subscribe_immediate_client_v311` /
+> `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5`、
+> `issue579_tree_residue_not_reclaimed_v311`、
+> `issue579_disconnect_before_expansion_no_leak_v311`、
+> `issue579_u_residue_isolation_v311`、
+> `issue579_placeholder_covers_filter_v311`、
+> `issue579_placeholder_publish_parent_match_v311` 以及正控
+> `issue579_settled_control_v311`；`rmqtt-plugins/rmqtt-acl/src/config.rs` 单测覆盖
+> 无状态匹配、filter 覆盖与加载期模板校验。

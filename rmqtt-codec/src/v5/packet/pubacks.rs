@@ -48,6 +48,18 @@ prim_enum! {
 }
 
 impl PublishAckReason {
+    /// Returns `true` when the reason code is less than 0x80: the PUBLISH is
+    /// acknowledged and the QoS exchange continues (`Success` for PUBACK, and
+    /// `PUBREL` after PUBREC for QoS 2) [MQTT-4.3.3-4].
+    ///
+    /// A reason code of 0x80 or greater means the PUBLISH is treated as
+    /// acknowledged and MUST NOT be retransmitted / answered with PUBREL
+    /// [MQTT-4.3.3-9] [MQTT-4.4.0-2].
+    #[inline]
+    pub fn is_success(&self) -> bool {
+        matches!(self, PublishAckReason::Success | PublishAckReason::NoMatchingSubscribers)
+    }
+
     #[inline]
     pub fn should_disconnect(&self) -> bool {
         matches!(
@@ -194,7 +206,11 @@ impl Default for PublishAck2 {
 
 impl EncodeLtd for PublishAck {
     fn encoded_size(&self, limit: u32) -> usize {
-        let prop_len = ack_props::encoded_size(&self.properties, &self.reason_string, limit - HEADER_LEN - 4); // limit - HEADER_LEN - len(packet_len.max())
+        let prop_len = ack_props::encoded_size(
+            &self.properties,
+            &self.reason_string,
+            reduce_limit(limit, HEADER_LEN as usize + 4),
+        ); // limit - HEADER_LEN - len(packet_len.max())
         HEADER_LEN as usize + prop_len
     }
 
@@ -209,7 +225,11 @@ impl EncodeLtd for PublishAck {
 impl EncodeLtd for PublishAck2 {
     fn encoded_size(&self, limit: u32) -> usize {
         const HEADER_LEN: u32 = 2 + 1; // fixed header + packet id + reason code
-        let prop_len = ack_props::encoded_size(&self.properties, &self.reason_string, limit - HEADER_LEN - 4); // limit - HEADER_LEN - prop_len.max()
+        let prop_len = ack_props::encoded_size(
+            &self.properties,
+            &self.reason_string,
+            reduce_limit(limit, HEADER_LEN as usize + 4),
+        ); // limit - HEADER_LEN - prop_len.max()
         HEADER_LEN as usize + prop_len
     }
 

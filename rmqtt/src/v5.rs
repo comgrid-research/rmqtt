@@ -59,6 +59,7 @@ use crate::codec::v5::{Connect as ConnectV5, ConnectAck, ConnectAckReason as Con
 use crate::context::ServerContext;
 use crate::net::v5;
 use crate::session::{Session, SessionState};
+use crate::topic::is_valid_topic_name;
 use crate::types::{
     ClientId, ConnectAckReason, ConnectInfo, Id, ListenerConfig, ListenerId, Message, OfflineSession,
     SessionSubs, Sink,
@@ -270,6 +271,15 @@ async fn _handshake(
         ));
     }
 
+    //The Will Topic becomes the Topic Name of the Will Message.
+    if connect_info.last_will().is_some_and(|lw| !is_valid_topic_name(lw.topic())) {
+        return Err((
+            ConnectAckReason::V5(ConnectAckReasonV5::TopicNameInvalid),
+            anyhow!("will topic name is invalid"),
+            Some(connect_info.clone()),
+        ));
+    }
+
     //[MQTT-3.2.2-13] A Server that advertises `Retain Available = 0` in its
     //CONNACK (retained messages not supported) MUST NOT accept a CONNECT whose
     //Will Message has `Will Retain = 1`; the connection is rejected with
@@ -322,8 +332,28 @@ async fn _handshake(
         Ok(entry) => entry,
     };
 
-    // Kick out the current session, if it exists
+    // A stored session belongs to the identity that created it. Taking it over
+    // with a different username would hand the previous user's subscriptions
+    // and queued messages to the new connection — the restore path never
+    // re-checks the subscribe ACL — so refuse *before* the kick: the existing
+    // session is then left untouched. `clean_start = 1` is not gated: that kick
+    // discards the old state and returns no `OfflineInfo`, so nothing is handed
+    // over.
     let clean_session = connect_info.clean_start();
+    if !clean_session {
+        if let Some(existing) = entry.session() {
+            if existing.id.username != id.username {
+                log::warn!("{:?} session takeover refused: username mismatch", id);
+                return Err((
+                    ConnectAckReason::V5(ConnectAckReasonV5::NotAuthorized),
+                    anyhow!("session takeover across usernames is not allowed"),
+                    Some(connect_info.clone()),
+                ));
+            }
+        }
+    }
+
+    // Kick out the current session, if it exists
     let (session_present, _has_offline_session, offline_info) =
         match entry.kick(clean_session, clean_session, false).await {
             Err(e) => {
@@ -337,6 +367,22 @@ async fn _handshake(
             Ok(OfflineSession::Exist(Some(offline_info))) => (!clean_session, true, Some(offline_info)),
             Ok(OfflineSession::Exist(None)) => (false, true, None),
         };
+
+    // Cluster fallback: `entry.session()` is `None` when the session lives on
+    // another node (both cluster implementations delegate it to the local
+    // entry), so the identity is only visible in the `OfflineInfo` the kick
+    // just produced. The old state is already gone here, so this refusal can
+    // prevent the disclosure but not the loss.
+    if let Some(offline_info) = &offline_info {
+        if offline_info.id.username != id.username {
+            log::warn!("{:?} session takeover refused after kick: username mismatch", id);
+            return Err((
+                ConnectAckReason::V5(ConnectAckReasonV5::NotAuthorized),
+                anyhow!("session takeover across usernames is not allowed"),
+                Some(connect_info.clone()),
+            ));
+        }
+    }
 
     let connected_at = timestamp_millis();
 
@@ -378,6 +424,14 @@ async fn _handshake(
             ));
         }
     };
+
+    // Restore the inbound QoS 2 exchanges that were still awaiting PUBREL in
+    // the resumed session [MQTT-4.3.3-10]. Doing this at construction (before
+    // any client packet can be read) avoids racing the transfer message with
+    // the client's DUP=1 retransmission.
+    if let Some(offline_info) = &offline_info {
+        session.in_inflight_restore(&offline_info.in_inflight_pids).await;
+    }
 
     let mut server_keepalive_sec = connect_info.keep_alive();
     let keep_alive = match session.fitter.keep_alive(&mut server_keepalive_sec) {
@@ -423,7 +477,7 @@ async fn _handshake(
 
     //transfer session state
     if let Some(o) = offline_info {
-        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(o, clean_session)) {
+        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(Box::new(o), clean_session)) {
             return Err((
                 ConnectAckReason::V5(ConnectAckReasonV5::ServerUnavailable),
                 e.into(),

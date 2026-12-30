@@ -135,11 +135,19 @@ The rules in the `rmqtt-acl.toml` file are matched from top to bottom in writing
     * `deny`
 - The second position of the tuple indicates the user to which the rule takes effect. The format that can be used is:
     * `{ user = "dashboard" }`: The rule only takes effect for users whose Username is dashboard
-    * `{ user = "dashboard", password = "123456", superuser = true }`：Indicates that the rule is effective for users
+    * `{ user = "dashboard", password = "123456", superuser = true }`: On an `allow` rule, indicates that the rule is effective for users
       with * Username * as "dashboard" and * Password * as "123456"; Superuser indicates that this user is a superuser
-      and will skip authentication when publish/subscribe to messages.
+      and will skip authentication when publish/subscribe to messages. `password` and `superuser` are ignored on a `deny` rule.
+    * `{ user = { eq = "dashboard" } }`: Same as `{ user = "dashboard" }`; `eq` is always a literal Username match. In
+      particular, the bare `"all"` condition below matches every client, while `{ user = { eq = "all" } }` only matches
+      the literal Username `"all"`.
+    * `{ user = { prefix = "dev-" } }`: The rule only takes effect for users whose Username starts with "dev-". The map
+      takes exactly one of `eq` or `prefix`; an empty `prefix` or any other key is a configuration error.
+      **Note:** On an `allow` rule, `password` and `superuser` on a prefix rule apply to *every* Username starting with the prefix, e.g.
+      `{ user = { prefix = "dev-" }, superuser = true }` makes all of them superusers; `deny` rules ignore them.
     * `{ clientid = "dashboard" }`: The rule only takes effect for users whose ClientId is dashboard
     * `{ ipaddr = "127.0.0.1" }`: The rule only takes effect for users whose Source Address is "127.0.0.1"
+    * `{ ipaddr = "192.168.1.0/24" }`: A CIDR range is also accepted; the rule takes effect for any Source Address in that subnet (IPv4 or IPv6)
     * `{ protocol = 4 }`: The rule only takes effect for users of MQTT protocol version 4 (3.1.1). MQTT protocol version: 3 = 3.1, 4 = 3.1.1, or 5 = 5.0
     * `{ user = "dashboard", protocol = 4 }`: The rule only takes effect for users with username "dashboard" and MQTT protocol version 4 (3.1.1)
     * `all`: The rule takes effect for all users

@@ -293,6 +293,26 @@ impl OutInflight {
         }
     }
 
+    /// Remove the entry only if it is still in the given QoS flow state.
+    ///
+    /// Used to gate acknowledgements by packet type so a stray ack cannot
+    /// complete a different QoS exchange sharing the same Packet Identifier:
+    /// a PUBACK may complete only a QoS 1 entry (`UnAck`), a PUBCOMP only a
+    /// QoS 2 entry that already passed PUBREC (`UnComplete`). Returns `None`
+    /// without touching the entry when the status does not match.
+    #[inline]
+    pub fn remove_if_status(
+        &mut self,
+        packet_id: &PacketId,
+        status: MomentStatus,
+    ) -> Option<OutInflightMessage> {
+        if self.queues.get(packet_id).is_some_and(|m| m.status == status) {
+            self.remove(packet_id)
+        } else {
+            None
+        }
+    }
+
     #[inline]
     pub fn update_status(&mut self, packet_id: &PacketId, s: MomentStatus) {
         if let Some(m) = self.queues.get_mut(packet_id) {
@@ -428,6 +448,27 @@ impl InInflight {
             true
         } else {
             false
+        }
+    }
+
+    /// Snapshot of the tracked Packet Identifiers, for session state transfer
+    /// and persistence.
+    #[inline]
+    pub(crate) fn pids(&self) -> Vec<u16> {
+        self.cached.iter().map(|pid| pid.get()).collect()
+    }
+
+    /// Restore tracked Packet Identifiers from resumed session state.
+    ///
+    /// Does not enforce `max_inflight`: these exchanges were already accepted
+    /// before the resume and must stay tracked until PUBREL [MQTT-4.3.3-10].
+    #[inline]
+    pub(crate) fn restore(&mut self, pids: &[u16]) {
+        for pid in pids.iter().copied().filter_map(NonZeroU16::new) {
+            if self.cached.insert(pid) {
+                #[cfg(feature = "stats")]
+                self.scx.stats.in_inflights.inc();
+            }
         }
     }
 }

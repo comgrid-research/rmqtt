@@ -70,7 +70,10 @@ rules = [
 |------|------|
 | `"all"` | 匹配任意客户端 |
 | `{ user = "username" }` | 按用户名匹配 |
+| `{ user = { eq = "username" } }` | 与 `{ user = "username" }` 相同；`eq` 始终按字面量匹配（裸 `"all"` 为通配，`{ user = { eq = "all" } }` 仅匹配用户名 "all"） |
+| `{ user = { prefix = "dev-" } }` | 匹配以 `dev-` 开头的用户名（前缀不能为空）。仅当动作为 `allow` 时，`password`/`superuser` 对**所有**匹配的用户名生效（`deny` 规则会忽略它们） |
 | `{ ipaddr = "127.0.0.1" }` | 按 IP 地址匹配 |
+| `{ ipaddr = "192.168.1.0/24" }` | 按 CIDR 网段匹配（IPv4 或 IPv6） |
 | `{ clientid = "client123" }` | 按客户端 ID 匹配 |
 
 **`<动作>`**：
@@ -119,8 +122,7 @@ rules = [
 
 | Hook 类型 | 说明 |
 |-----------|------|
-| `ClientConnected` | 客户端连接后预计算主题占位符（`%c`=client_id, `%u`=username）和 ACL 规则 |
-| `ClientDisconnected` | 清理客户端缓存的 topic filter |
+| `ClientConnected` | 校验占位符取值（`%c`、`%u`）并记录告警；占位符在每次请求时即时匹配（不再按连接写入 tree） |
 | `ClientAuthenticate` | 对连接评估 ACL 规则：命中 `allow` 规则则放行，命中 `deny` 规则则拒绝，无规则命中则拒绝（`NotAuthorized`）。在更高优先级的认证插件之后执行（如 rmqtt-auth-http 默认 priority=100，本插件默认 10） |
 | `ClientSubscribeCheckAcl` | 订阅时检查 ACL，返回 `SubscribeAclResult` |
 | `MessagePublishCheckAcl` | 发布时检查 ACL，返回 `PublishAclResult` |

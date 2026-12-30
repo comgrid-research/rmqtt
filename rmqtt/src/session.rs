@@ -100,6 +100,7 @@ use crate::queue::{self, Limiter, Policy};
 use crate::shared::MessageLoadCallback;
 #[cfg(feature = "retain")]
 use crate::shared::RetainLoadCallback;
+use crate::topic::is_valid_topic_name;
 use crate::types::*;
 use crate::utils::timestamp_millis;
 use crate::Result;
@@ -117,7 +118,6 @@ pub struct SessionState {
     pub hook: Arc<dyn Hook>,
     pub server_topic_aliases: Option<Arc<ServerTopicAliases>>,
     pub client_topic_aliases: Option<Arc<ClientTopicAliases>>,
-    in_inflight: InInflight,
 }
 
 impl fmt::Debug for SessionState {
@@ -161,8 +161,6 @@ impl SessionState {
             #[cfg(feature = "debug")]
             session.scx.clone(),
         );
-        let scx = session.scx.clone();
-        let max_inflight = session.listen_cfg().max_inflight;
         Self {
             inner: session,
             tx,
@@ -171,7 +169,6 @@ impl SessionState {
             // deliver_queue_tx: None,
             server_topic_aliases,
             client_topic_aliases,
-            in_inflight: InInflight::new(scx, max_inflight.get()),
         }
     }
 
@@ -235,19 +232,23 @@ impl SessionState {
         );
 
         //Last will message
-        let will_delay_interval = if self.last_will_enable(flags, clean_session, disconnect.as_ref()) {
-            let will_delay_interval = self.will_delay_interval().await;
-            if clean_session || will_delay_interval.is_none() {
-                if let Err(e) = self.process_last_will().await {
-                    log::warn!("{:?} process last will error, {:?}", self.id, e);
+        let will_delay = self.will_delay_interval().await;
+        let will_delay_interval =
+            if self.last_will_enable(flags, clean_session, disconnect.as_ref(), will_delay) {
+                // A kicked session never reaches `offline_run_loop` below (the
+                // kick tore the session down or transferred it), so any Will
+                // that survives the takeover decision is due now.
+                if clean_session || will_delay.is_none() || flags.contains(StateFlags::Kicked) {
+                    if let Err(e) = self.process_last_will().await {
+                        log::warn!("{:?} process last will error, {:?}", self.id, e);
+                    }
+                    None
+                } else {
+                    will_delay
                 }
-                None
             } else {
-                will_delay_interval
-            }
-        } else {
-            None
-        };
+                None
+            };
 
         //hook, client_disconnected
         let reason = if self.disconnected_reason_has().await {
@@ -512,6 +513,17 @@ impl SessionState {
                                     if clean_start {
                                         flags.insert(StateFlags::CleanStart);
                                     }
+                                    // A Clean Start=1 takeover (and an admin kick)
+                                    // ends the old Session, so a pending delayed Will
+                                    // is due immediately ([MQTT-3.1.2-8], section 3.1.4
+                                    // note). A Clean Start=0 connection resumes the
+                                    // Session before the delay elapsed and cancels the
+                                    // Will instead [MQTT-3.1.3-9].
+                                    if (clean_start || is_admin) && will_delay_interval.is_some() {
+                                        if let Err(e) = self.process_last_will().await {
+                                            log::error!("{:?} process last will error, {:?}", self.id, e);
+                                        }
+                                    }
                                     break
                                 }else{
                                     log::warn!("{:?} offline Kick sender is closed, to {:?}, clean_start: {}, is_admin: {}", self.id, by_id, clean_start, is_admin);
@@ -590,19 +602,20 @@ impl SessionState {
             let clean_session = state.clean_session(disconnect.as_ref()).await;
 
             //Last will message
-            let will_delay_interval = if state.last_will_enable(flags, clean_session, disconnect.as_ref()) {
-                let will_delay_interval = state.will_delay_interval().await;
-                if clean_session || will_delay_interval.is_none() {
-                    if let Err(e) = state.process_last_will().await {
-                        log::error!("{:?} process last will error, {:?}", state.id, e);
+            let will_delay = state.will_delay_interval().await;
+            let will_delay_interval =
+                if state.last_will_enable(flags, clean_session, disconnect.as_ref(), will_delay) {
+                    if clean_session || will_delay.is_none() {
+                        if let Err(e) = state.process_last_will().await {
+                            log::error!("{:?} process last will error, {:?}", state.id, e);
+                        }
+                        None
+                    } else {
+                        will_delay
                     }
-                    None
                 } else {
-                    will_delay_interval
-                }
-            } else {
-                None
-            };
+                    None
+                };
 
             state
                 .offline_run_loop(&deliver_queue_tx, &mut flags, will_delay_interval, session_expiry_interval)
@@ -726,7 +739,7 @@ impl SessionState {
                 }
             }
             Message::SessionStateTransfer(offline_info, clean_start) => {
-                self.transfer_session_state(clean_start, offline_info).await?;
+                self.transfer_session_state(clean_start, *offline_info).await?;
             }
             Message::Closed(r) => {
                 return Err(r);
@@ -752,6 +765,14 @@ impl SessionState {
                 self.process_publish(sink, p.create_time(timestamp_millis())).await?;
             }
             Packet::V5(v5::Packet::Publish(publish)) => {
+                // [MQTT-3.3.4-6] A PUBLISH packet sent from a Client to a Server
+                // MUST NOT contain a Subscription Identifier. It is a Protocol
+                // Error: DISCONNECT 0x82 and close [MQTT-4.13.1-1].
+                if publish.properties.as_ref().is_some_and(|p| !p.subscription_ids.is_empty()) {
+                    return Err(Reason::ProtocolError(ByteString::from_static(
+                        "PUBLISH from a client must not contain a Subscription Identifier",
+                    )));
+                }
                 log::debug!("{} publish: {:?}", self.id, publish);
                 let p: Publish = publish.into();
                 self.process_publish(sink, p.create_time(timestamp_millis())).await?;
@@ -759,53 +780,122 @@ impl SessionState {
 
             Packet::V3(v3::Packet::PublishRelease { packet_id }) => {
                 log::debug!("{} PublishRelease: {:?}", self.id, packet_id);
-                self.in_inflight.remove(&packet_id);
+                self.in_inflight_remove(&packet_id).await;
                 sink.v3_mut().send_publish_complete(packet_id).await?;
             }
             Packet::V5(v5::Packet::PublishRelease(ack2)) => {
                 log::debug!("{} PublishRelease: {:?}", self.id, ack2);
-                self.in_inflight.remove(&ack2.packet_id);
+                self.in_inflight_remove(&ack2.packet_id).await;
                 sink.v5_mut()
                     .send_publish_complete(PublishAck2 { packet_id: ack2.packet_id, ..Default::default() })
                     .await?;
             }
 
             Packet::V3(v3::Packet::PublishAck { packet_id }) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&packet_id.get()) {
+                // A PUBACK completes only a QoS 1 PUBLISH (`UnAck`). A stray
+                // QoS 1 PUBACK carrying the Packet Identifier of an in-flight
+                // QoS 2 exchange must not complete it or free its credit
+                // [MQTT-3.3.4-9] [MQTT-4.3.3-3].
+                let iflt_msg =
+                    self.out_inflight().write().await.remove_if_status(&packet_id.get(), MomentStatus::UnAck);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
             Packet::V5(v5::Packet::PublishAck(ack)) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack.packet_id.get()) {
+                // See above: PUBACK only acknowledges QoS 1.
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&ack.packet_id.get(), MomentStatus::UnAck);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
 
             Packet::V3(v3::Packet::PublishReceived { packet_id }) => {
-                self.out_inflight().write().await.update_status(&packet_id.get(), MomentStatus::UnComplete);
-                sink.v3_mut().send_publish_release(packet_id).await?;
+                // PUBREC belongs only to a QoS 2 exchange: ignore a stray
+                // PUBREC for a QoS 1 entry or an unknown Packet Identifier
+                // [MQTT-4.3.3-3]. A duplicate PUBREC (already `UnComplete`)
+                // still gets PUBREL resent.
+                let is_qos2 = {
+                    let inflight = self.out_inflight().read().await;
+                    matches!(
+                        inflight.get(packet_id.get()).map(|m| m.status),
+                        Some(MomentStatus::UnReceived | MomentStatus::UnComplete)
+                    )
+                };
+                if is_qos2 {
+                    self.out_inflight()
+                        .write()
+                        .await
+                        .update_status(&packet_id.get(), MomentStatus::UnComplete);
+                    sink.v3_mut().send_publish_release(packet_id).await?;
+                }
             }
             Packet::V5(v5::Packet::PublishReceived(ack)) => {
-                self.out_inflight()
-                    .write()
-                    .await
-                    .update_status(&ack.packet_id.get(), MomentStatus::UnComplete);
+                // PUBREC belongs only to a QoS 2 exchange; a stray PUBREC for
+                // a QoS 1 entry or an unknown Packet Identifier must neither
+                // advance the exchange nor emit PUBREL [MQTT-4.3.3-3].
+                let is_qos2 = {
+                    let inflight = self.out_inflight().read().await;
+                    matches!(
+                        inflight.get(ack.packet_id.get()).map(|m| m.status),
+                        Some(MomentStatus::UnReceived | MomentStatus::UnComplete)
+                    )
+                };
+                if is_qos2 {
+                    if ack.reason_code.is_success() {
+                        self.out_inflight()
+                            .write()
+                            .await
+                            .update_status(&ack.packet_id.get(), MomentStatus::UnComplete);
 
-                sink.v5_mut()
-                    .send_publish_release(PublishAck2 { packet_id: ack.packet_id, ..Default::default() })
-                    .await?;
+                        sink.v5_mut()
+                            .send_publish_release(PublishAck2 {
+                                packet_id: ack.packet_id,
+                                ..Default::default()
+                            })
+                            .await?;
+                    } else {
+                        // [MQTT-4.3.3-4] PUBREL is only owed for a PUBREC whose
+                        // reason code is less than 0x80. A PUBREC of 0x80 or
+                        // greater completes the exchange: the PUBLISH is treated
+                        // as acknowledged and MUST NOT be answered with PUBREL or
+                        // retransmitted [MQTT-4.3.3-9] [MQTT-4.4.0-2]. Release the
+                        // out_inflight slot so the delivery window frees up.
+                        if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack.packet_id.get())
+                        {
+                            //hook, message_ack
+                            self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
+                        }
+                    }
+                }
             }
 
             Packet::V3(v3::Packet::PublishComplete { packet_id }) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&packet_id.get()) {
+                // PUBCOMP completes only a QoS 2 exchange that already passed
+                // PUBREC (`UnComplete`).
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&packet_id.get(), MomentStatus::UnComplete);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
             Packet::V5(v5::Packet::PublishComplete(ack2)) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack2.packet_id.get()) {
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&ack2.packet_id.get(), MomentStatus::UnComplete);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
@@ -823,9 +913,9 @@ impl SessionState {
             }
             Packet::V5(v5::Packet::Subscribe(subs)) => {
                 let ack = match self.subscribes_v5(subs).await {
-                    Err(e) => {
-                        log::warn!("{} Subscribe Refused, reason: {e}", self.id);
-                        return Err(Reason::SubscribeFailed(Some(e.to_string().into())));
+                    Err(reason) => {
+                        log::warn!("{} Subscribe Refused, reason: {}", self.id, reason);
+                        return Err(reason);
                     }
                     Ok(ack) => ack,
                 };
@@ -865,6 +955,25 @@ impl SessionState {
                 return Ok(());
             }
             Packet::V5(v5::Packet::Disconnect(d)) => {
+                // [MQTT-3.14.2.2.2] If the Session Expiry Interval in the
+                // CONNECT packet was zero, a non-zero Session Expiry Interval
+                // in DISCONNECT is a Protocol Error: the Server does not treat
+                // it as a valid DISCONNECT, sends DISCONNECT 0x82 and closes
+                // the Network Connection [MQTT-4.13.1-1]. Reject it before
+                // recording the packet so the illegal override can neither
+                // delete the Will ([MQTT-3.1.2-8]) nor extend an SEI=0
+                // session ([MQTT-4.1.0-2]).
+                if d.session_expiry_interval_secs.is_some_and(|secs| secs > 0) {
+                    let connect_sei_is_zero = matches!(
+                        self.connect_info().await?.as_ref(),
+                        ConnectInfo::V5(_, connect) if connect.session_expiry_interval_secs == 0
+                    );
+                    if connect_sei_is_zero {
+                        return Err(Reason::ProtocolError(ByteString::from_static(
+                            "DISCONNECT Session Expiry Interval must be zero when the CONNECT value is zero",
+                        )));
+                    }
+                }
                 flags.insert(StateFlags::DisconnectReceived);
                 self.disconnected_set(Some(Disconnect::V5(d)), None).await?;
                 // return Err(Reason::ConnectDisconnect(Some(Disconnect::V5(d))));
@@ -899,7 +1008,17 @@ impl SessionState {
     ///
     /// The Will is deleted in exactly two cases: the Server received a
     /// DISCONNECT with Reason Code 0x00, or a new Network Connection for the
-    /// same Client Identifier took the session over.
+    /// same Client Identifier resumed this Session before its non-zero Will
+    /// Delay Interval elapsed [MQTT-3.1.3-9]. A takeover cancels the old Will
+    /// only when the new connection sets Clean Start = 0, the old Session is
+    /// resumable (`clean_session == false`) and the old Will Delay is greater
+    /// than zero. With Will Delay = 0 the Will is due at the close of the
+    /// existing Network Connection; with Clean Start = 1 or an SEI=0 old
+    /// Session the old Session ends on the takeover, so the Will is due
+    /// immediately (MQTT 5.0 sections 3.1.3.2.2 and 3.1.4 notes).
+    ///
+    /// MQTT 3.1.1 has no Will Delay, so `will_delay` is `None` there and a
+    /// takeover never cancels its Will.
     ///
     /// `disconnect` is the DISCONNECT recorded for this session. It must be
     /// consulted on the `offline_restart` path too, where it is read back from
@@ -911,20 +1030,32 @@ impl SessionState {
         flags: StateFlags,
         clean_session: bool,
         disconnect: Option<&Disconnect>,
+        will_delay: Option<Duration>,
     ) -> bool {
-        let session_present =
-            flags.contains(StateFlags::Kicked) && !flags.contains(StateFlags::CleanStart) && !clean_session;
+        let cancelled_by_takeover = flags.contains(StateFlags::Kicked)
+            && !flags.contains(StateFlags::ByAdminKick)
+            && !flags.contains(StateFlags::CleanStart)
+            && !clean_session
+            && will_delay.is_some();
         // Only Reason Code 0x00 deletes the Will; 0x04 (Disconnect with Will
         // Message) explicitly asks for it to be sent, and every other code
         // leaves it due as well. MQTT 3.1.1 has no Reason Code, so every v3
         // DISCONNECT is a normal disconnection.
         let deleted_by_disconnect = disconnect.is_some_and(Disconnect::deletes_will);
-        !(deleted_by_disconnect || session_present)
+        !(deleted_by_disconnect || cancelled_by_takeover)
     }
 
     #[inline]
     async fn will_delay_interval(&self) -> Option<Duration> {
-        self.connect_info().await.ok()?.last_will().and_then(|lw| lw.will_delay_interval())
+        // Absent and explicitly zero both mean "no delay" (MQTT 5.0 section
+        // 3.1.3.2.2); normalising Some(Duration::ZERO) to None lets callers
+        // use `is_none()` as "publish immediately".
+        self.connect_info()
+            .await
+            .ok()?
+            .last_will()
+            .and_then(|lw| lw.will_delay_interval())
+            .filter(|d| !d.is_zero())
     }
 
     #[inline]
@@ -1022,7 +1153,7 @@ impl SessionState {
         match qos {
             QoS::AtLeastOnce => {
                 let packet_id = Self::packet_id(packet_id)?;
-                let inflight_res = match self.in_inflight.add(packet_id, qos) {
+                let inflight_res = match self.in_inflight_add(packet_id, qos).await {
                     Err(e) => {
                         //hook, Message dropped
                         self.scx
@@ -1035,15 +1166,19 @@ impl SessionState {
                     Ok(res) => res,
                 };
 
-                let pubres = self.publish(publish).await.inspect_err(|_| {
-                    if inflight_res {
-                        self.in_inflight.remove(&packet_id);
+                let pubres = match self.publish(publish).await {
+                    Ok(pubres) => pubres,
+                    Err(e) => {
+                        if inflight_res {
+                            self.in_inflight_remove(&packet_id).await;
+                        }
+                        return Err(e.into());
                     }
-                })?;
+                };
 
                 let ack_res = sink.send_publish_ack(packet_id, pubres).await;
                 if inflight_res {
-                    self.in_inflight.remove(&packet_id);
+                    self.in_inflight_remove(&packet_id).await;
                 }
                 ack_res?;
             }
@@ -1051,7 +1186,10 @@ impl SessionState {
                 let packet_id = Self::packet_id(packet_id)?;
                 // [MQTT-4.3.3-10] Duplicate QoS 2 PUBLISH (same Packet Identifier,
                 // exchange not yet complete): answer PUBREC, do NOT deliver again.
-                if self.in_inflight.exist(&packet_id) {
+                // The PUBREC must report success: a code >= 0x80 tells a v5 publisher
+                // to end the exchange without PUBREL, which would leave the identifier
+                // tracked here and drop its next new message [MQTT-4.3.3-9].
+                if self.in_inflight_exist(&packet_id).await {
                     log::debug!(
                         "{} duplicate QoS 2 PUBLISH, packet_id: {}, skip delivery [MQTT-4.3.3-10]",
                         self.id,
@@ -1059,19 +1197,30 @@ impl SessionState {
                     );
                     #[cfg(feature = "metrics")]
                     self.scx.metrics.client_publish_duplicate_inc();
-                    let pub_res =
-                        PublishResult::reason_code(PublishAckReason::PacketIdentifierInUse, None, false);
-                    sink.send_publish_received(packet_id, pub_res).await?;
+                    sink.send_publish_received(packet_id, PublishResult::success()).await?;
                     return Ok(());
                 }
-                let pub_res = self.publish(publish).await?;
-                let inflight_res =
-                    if pub_res.is_success() { self.in_inflight.add(packet_id, qos)? } else { false };
-                let rec_res = sink.send_publish_received(packet_id, pub_res).await;
-                if inflight_res && rec_res.is_err() {
-                    self.in_inflight.remove(&packet_id);
+                // Track the inbound QoS 2 exchange before forwarding it: the
+                // identifier is part of the server-side session state until
+                // PUBREL and must survive a connection drop / session resume
+                // [MQTT-4.3.3-10]. Roll back only when the message is not
+                // accepted; if forwarding succeeded, keep it tracked even when
+                // writing PUBREC fails (the client will retransmit the PUBLISH
+                // and must not cause a second delivery).
+                let inflight_res = self.in_inflight_add(packet_id, qos).await?;
+                let pub_res = match self.publish(publish).await {
+                    Ok(pub_res) => pub_res,
+                    Err(e) => {
+                        if inflight_res {
+                            self.in_inflight_remove(&packet_id).await;
+                        }
+                        return Err(e.into());
+                    }
+                };
+                if !pub_res.is_success() && inflight_res {
+                    self.in_inflight_remove(&packet_id).await;
                 }
-                rec_res?;
+                sink.send_publish_received(packet_id, pub_res).await?;
             }
             QoS::AtMostOnce => {
                 self.publish(publish).await?;
@@ -1113,6 +1262,16 @@ impl SessionState {
             publish.deref_mut().topic = client_topic_aliases
                 .set_and_get(publish.properties.as_ref().and_then(|p| p.topic_alias), publish.topic.clone())
                 .await?;
+        }
+
+        // [MQTT-3.3.2-2] A Topic Name has no wildcards, nor U+0000 (§1.5.4).
+        // Checked after alias resolution, which may supply the name.
+        if !is_valid_topic_name(&publish.topic) {
+            return Err(MqttError::PublishAckReason(
+                PublishAckReason::TopicNameInvalid,
+                ByteString::from_static("topic name invalid"),
+            )
+            .into());
         }
 
         let from = From::from_custom(self.id.clone());
@@ -1236,7 +1395,7 @@ impl SessionState {
     }
 
     #[inline]
-    async fn subscribes_v5(&mut self, subs: v5::Subscribe) -> Result<v5::SubscribeAck> {
+    async fn subscribes_v5(&mut self, subs: v5::Subscribe) -> std::result::Result<v5::SubscribeAck, Reason> {
         let shared_subscription = {
             #[cfg(feature = "shared-subscription")]
             {
@@ -1261,22 +1420,39 @@ impl SessionState {
 
         let sub_id = subs.id;
 
-        let mut status: Vec<SubscribeAckReason> = Vec::new();
-
+        // Parse and validate the whole SUBSCRIBE packet before applying any
+        // subscription: a Protocol Error must reject the packet without
+        // leaving earlier filters of the same packet stored in the session.
+        let mut parsed: Vec<Option<Subscribe>> = Vec::with_capacity(subs.topic_filters.len());
         for (topic_filter, opts) in &subs.topic_filters {
             // Parse errors (e.g. malformed shared subscription filters) are per-filter
             // failures and must be reported in the SUBACK (MQTT 5.0 section 3.8.4)
             // instead of aborting the whole subscribe and dropping the connection.
-            let s =
-                match Subscribe::from_v5(topic_filter, opts, shared_subscription, limit_subscription, sub_id)
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::warn!("{:?} Subscribe filter refused, {:?}, {:?}", self.id, topic_filter, e);
-                        status.push(SubscribeAckReason::TopicFilterInvalid);
-                        continue;
+            match Subscribe::from_v5(topic_filter, opts, shared_subscription, limit_subscription, sub_id) {
+                Ok(s) => {
+                    // [MQTT-3.8.3-4] It is a Protocol Error to set No Local to 1
+                    // on a Shared Subscription; [MQTT-4.13.1-1] requires closing
+                    // the connection (DISCONNECT 0x82 before the close).
+                    if s.opts.no_local() == Some(true) && s.opts.has_shared_group() {
+                        return Err(Reason::ProtocolError(ByteString::from_static(
+                            "No Local=1 must not be set on a Shared Subscription [MQTT-3.8.3-4]",
+                        )));
                     }
-                };
+                    parsed.push(Some(s));
+                }
+                Err(e) => {
+                    log::warn!("{:?} Subscribe filter refused, {:?}, {:?}", self.id, topic_filter, e);
+                    parsed.push(None);
+                }
+            }
+        }
+
+        let mut status: Vec<SubscribeAckReason> = Vec::with_capacity(parsed.len());
+        for s in parsed {
+            let Some(s) = s else {
+                status.push(SubscribeAckReason::TopicFilterInvalid);
+                continue;
+            };
             match self.subscribe(s).await {
                 Ok(sub_ret) => {
                     status.push(sub_ret.into_inner());
@@ -1407,12 +1583,6 @@ impl SessionState {
     async fn _subscribe(&self, mut sub: Subscribe) -> Result<SubscribeReturn> {
         let listen_cfg = self.listen_cfg();
 
-        if listen_cfg.max_subscriptions > 0
-            && (self.subscriptions().await?.len().await >= listen_cfg.max_subscriptions)
-        {
-            return Err(MqttError::TooManySubscriptions.into());
-        }
-
         if listen_cfg.max_topic_levels > 0
             && Topic::from_str(&sub.topic_filter)?.len() > listen_cfg.max_topic_levels
         {
@@ -1457,6 +1627,16 @@ impl SessionState {
             sub.topic_filter = topic_filter;
         }
 
+        // Checked with the final topic filter: replacing an existing subscription
+        // [MQTT-3.8.4-3] adds none, so it stays possible at the limit.
+        if listen_cfg.max_subscriptions > 0 {
+            let subs = self.subscriptions().await?;
+            let subs = subs.read().await;
+            if subs.len() >= listen_cfg.max_subscriptions && !subs.contains_key(&sub.topic_filter) {
+                return Err(MqttError::TooManySubscriptions.into());
+            }
+        }
+
         //hook, client_subscribe_check_acl
         let acl_result = self.hook.client_subscribe_check_acl(&sub).await;
         if let Some(acl_result) = acl_result {
@@ -1481,6 +1661,7 @@ impl SessionState {
                 let sub_shared_group = sub.opts.shared_group().cloned();
                 let retain_handling = sub.opts.retain_handling();
                 let prev_opts_is_none = sub_ret.prev_opts.is_none();
+                let sub_id = sub.opts.subscription_identifier();
                 tokio::spawn(async move {
                     _send_subscribe_messages(
                         scx,
@@ -1490,6 +1671,7 @@ impl SessionState {
                         retain_handling,
                         prev_opts_is_none,
                         qos,
+                        sub_id,
                     )
                     .await;
                 });
@@ -1563,7 +1745,11 @@ impl SessionState {
         //[MQTT-4.4.0-1] Reforward every inflight message regardless of status:
         //`reforward` resends the PUBLISH for UnAck/UnReceived and the owed
         //PUBREL (via SendRerelease) for UnComplete.
-        while let Some(msg) = offline_info.inflight_messages.pop() {
+        //`to_inflight_messages` already yields the entries oldest-first (FIFO);
+        //draining in-order preserves the original delivery/retransmission order
+        //required by the ordered-topic rule ([MQTT-4.6.0-5]).
+        let inflight_messages = std::mem::take(&mut offline_info.inflight_messages);
+        for msg in inflight_messages {
             if let Err(e) = self.reforward(msg).await {
                 log::warn!("transfer_session_state, reforward error, {e}");
             }
@@ -2101,6 +2287,7 @@ async fn _send_retain_messages(
     id: &Id,
     retains: Vec<(TopicName, Retain)>,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) -> Result<()> {
     for (topic, mut retain) in retains {
         log::debug!("{:?} topic:{:?}, retain:{:?}", id, topic, retain);
@@ -2110,6 +2297,17 @@ async fn _send_retain_messages(
         retain.publish.qos = retain.publish.qos.less_value(qos);
         retain.publish.topic = topic;
         retain.publish.packet_id = None;
+        // [MQTT-3.3.4-3] A retained message sent as the result of this
+        // subscription must carry the subscription's Subscription Identifier
+        // (and none when the subscription has none). This path bypasses
+        // `forwards_to`, so overwrite the stored copy's list here.
+        let sub_ids: Vec<SubscriptionIdentifier> = sub_id.into_iter().collect();
+        if let Some(props) = &mut retain.publish.properties {
+            props.subscription_ids = sub_ids;
+        } else if !sub_ids.is_empty() {
+            retain.publish.properties =
+                Some(v5::PublishProperties { subscription_ids: sub_ids, ..Default::default() });
+        }
         // `create_time` is deliberately left at the value stamped when the server first
         // received the PUBLISH, i.e. the start of the message's lifetime. It is the only
         // clock available here: the storage backend keeps the message verbatim and, with
@@ -2135,13 +2333,16 @@ async fn _send_retain_messages(
 /// Standalone retain excludeds loader — does not require `SessionState` reference.
 #[cfg(feature = "retain")]
 #[inline]
+#[allow(clippy::too_many_arguments)]
 async fn _send_retain_excludeds(
     scx: &ServerContext,
     id: &Id,
     topic_filter: &TopicFilter,
+    is_shared: bool,
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) -> Result<Option<Vec<(NodeId, MsgID)>>> {
     if !scx.extends.retain().await.enable() {
         return Ok(None);
@@ -2149,6 +2350,10 @@ async fn _send_retain_excludeds(
 
     //MQTT V5: Retain Handling
     let send_retain_enable = match retain_handling {
+        // MQTT 5.0 section 4.8.2: a Shared Subscription gets no Retained
+        // Messages when it is made, otherwise every member of the group would
+        // receive its own copy.
+        _ if is_shared => false,
         Some(RetainHandling::AtSubscribe) => true,
         Some(RetainHandling::AtSubscribeNew) => prev_opts_is_none,
         Some(RetainHandling::NoAtSubscribe) => false,
@@ -2157,7 +2362,7 @@ async fn _send_retain_excludeds(
     log::debug!("send_retain_enable: {}, prev_opts.is_none: {}", send_retain_enable, prev_opts_is_none,);
 
     let excludeds = if send_retain_enable {
-        let handler = SendRetainMessagesHandler { scx: scx.clone(), id: id.clone(), qos };
+        let handler = SendRetainMessagesHandler { scx: scx.clone(), id: id.clone(), qos, sub_id };
         scx.extends.shared().await.retain_load_with(topic_filter, Arc::new(handler)).await?
     } else {
         Vec::new()
@@ -2173,6 +2378,7 @@ struct SendRetainMessagesHandler {
     scx: ServerContext,
     id: Id,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 }
 
 #[cfg(feature = "retain")]
@@ -2184,7 +2390,7 @@ impl RetainLoadCallback for SendRetainMessagesHandler {
             .filter_map(|(_, r)| r.msg_id.map(|msg_id| (r.from.node_id, msg_id)))
             .collect::<Vec<_>>();
 
-        _send_retain_messages(&self.scx, &self.id, retains, self.qos).await?;
+        _send_retain_messages(&self.scx, &self.id, retains, self.qos, self.sub_id).await?;
 
         Ok(excludeds)
     }
@@ -2196,6 +2402,7 @@ impl RetainLoadCallback for SendRetainMessagesHandler {
 /// Logs errors internally — no error propagation to the caller.
 #[inline]
 #[allow(unused_variables)]
+#[allow(clippy::too_many_arguments)]
 #[cfg(any(feature = "retain", feature = "msgstore"))]
 async fn _send_subscribe_messages(
     scx: ServerContext,
@@ -2205,17 +2412,27 @@ async fn _send_subscribe_messages(
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) {
     #[cfg(feature = "retain")]
-    let excludeds =
-        match _send_retain_excludeds(&scx, &id, &topic_filter, retain_handling, prev_opts_is_none, qos).await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("{:?} retain excludeds error: {:?}", id, e);
-                None
-            }
-        };
+    let excludeds = match _send_retain_excludeds(
+        &scx,
+        &id,
+        &topic_filter,
+        shared_group.is_some(),
+        retain_handling,
+        prev_opts_is_none,
+        qos,
+        sub_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("{:?} retain excludeds error: {:?}", id, e);
+            None
+        }
+    };
 
     #[cfg(not(feature = "retain"))]
     let excludeds: Option<Vec<(NodeId, MsgID)>> = None;
@@ -2341,6 +2558,66 @@ impl Session {
         Ok(Self(Arc::new(_Session { inner: session_like, id, fitter, auth_info, extra_attrs, scx })))
     }
 
+    /// Whether the state of this session may be resumed by a later connection
+    /// that asks for `Clean Start = 0` (MQTT 5) / `CleanSession = 0` (MQTT 3.1.1).
+    ///
+    /// MQTT 5: only when the effective `Session Expiry Interval` is > 0 — with 0
+    /// or absent the session ends when its Network Connection is closed
+    /// [MQTT-3.1.2-11.2]. A later `DISCONNECT` may override the CONNECT value
+    /// (section 3.14.2.2.2), so a stored override of 0 also makes the session
+    /// non-resumable even before the transport EOF is observed [issue #585].
+    /// MQTT 3.1.1: only when its own `CleanSession` is 0; a CleanSession=1
+    /// session lasts only as long as its connection [MQTT-3.1.2-6].
+    #[inline]
+    pub(crate) async fn is_resumable(&self) -> bool {
+        let Ok(c) = self.connect_info().await else {
+            return false;
+        };
+        match c.as_ref() {
+            ConnectInfo::V3(_, c) => !c.clean_session,
+            _ => {
+                let d = self.disconnect().await.unwrap_or(None);
+                !self.fitter.session_expiry_interval(d.as_ref()).is_zero()
+            }
+        }
+    }
+
+    /// Track an inbound QoS 1/2 Packet Identifier on the session (persisted
+    /// across connection drop / session resume, unlike the old per-connection
+    /// tracker in `SessionState`).
+    #[inline]
+    pub(crate) async fn in_inflight_add(
+        &self,
+        packet_id: NonZeroU16,
+        qos: QoS,
+    ) -> std::result::Result<bool, Reason> {
+        self.0.inner.in_inflight_add(packet_id, qos).await
+    }
+
+    /// Whether an inbound QoS 2 exchange for `packet_id` is still awaiting PUBREL.
+    #[inline]
+    pub(crate) async fn in_inflight_exist(&self, packet_id: &NonZeroU16) -> bool {
+        self.0.inner.in_inflight_exist(packet_id).await
+    }
+
+    /// Drop the inbound tracking for `packet_id` (PUBREL received or rollback).
+    #[inline]
+    pub(crate) async fn in_inflight_remove(&self, packet_id: &NonZeroU16) -> bool {
+        self.0.inner.in_inflight_remove(packet_id).await
+    }
+
+    /// Snapshot of the inbound Packet Identifiers awaiting acknowledgement.
+    #[inline]
+    pub(crate) async fn in_inflight_pids(&self) -> Vec<u16> {
+        self.0.inner.in_inflight_pids().await
+    }
+
+    /// Restore inbound QoS 1/2 Packet Identifiers from resumed session state.
+    #[inline]
+    pub async fn in_inflight_restore(&self, pids: &[u16]) {
+        self.0.inner.in_inflight_restore(pids).await;
+    }
+
     #[inline]
     pub(crate) async fn to_offline_info(&self) -> Result<OfflineInfo> {
         let id = self.id.clone();
@@ -2353,8 +2630,16 @@ impl Session {
             offline_messages.push_back(item);
         }
         let inflight_messages = self.out_inflight().write().await.to_inflight_messages();
+        let in_inflight_pids = self.in_inflight_pids().await;
 
-        Ok(OfflineInfo { id, subscriptions, offline_messages, inflight_messages, created_at })
+        Ok(OfflineInfo {
+            id,
+            subscriptions,
+            offline_messages,
+            inflight_messages,
+            in_inflight_pids,
+            created_at,
+        })
     }
 
     #[inline]
@@ -2445,6 +2730,17 @@ pub trait SessionLike: Sync + Send + 'static {
     fn deliver_queue(&self) -> &MessageQueueType;
     fn out_inflight(&self) -> &OutInflightType;
 
+    /// Record an inbound QoS 1/2 Packet Identifier as part of the session state.
+    async fn in_inflight_add(&self, packet_id: NonZeroU16, qos: QoS) -> std::result::Result<bool, Reason>;
+    /// Whether an inbound QoS 2 exchange for `packet_id` awaits PUBREL.
+    async fn in_inflight_exist(&self, packet_id: &NonZeroU16) -> bool;
+    /// Remove the inbound tracking for `packet_id` (PUBREL / rollback).
+    async fn in_inflight_remove(&self, packet_id: &NonZeroU16) -> bool;
+    /// Snapshot of the inbound Packet Identifiers awaiting acknowledgement.
+    async fn in_inflight_pids(&self) -> Vec<u16>;
+    /// Restore inbound Packet Identifiers from resumed session state.
+    async fn in_inflight_restore(&self, pids: &[u16]);
+
     async fn subscriptions(&self) -> Result<SessionSubs>;
     async fn subscriptions_add(
         &self,
@@ -2497,6 +2793,12 @@ pub struct OfflineInfo {
     pub subscriptions: Subscriptions,
     pub offline_messages: VecDeque<(From, Publish)>,
     pub inflight_messages: Vec<OutInflightMessage>,
+    /// Inbound QoS 2 Packet Identifiers whose PUBLISH was accepted but whose
+    /// PUBREL has not arrived yet [MQTT-4.3.3-10]. Preserved across session
+    /// resume so a retransmitted PUBLISH is acknowledged without a second
+    /// delivery.
+    #[serde(default)]
+    pub in_inflight_pids: Vec<u16>,
     pub created_at: TimestampMillis,
 }
 
@@ -2504,10 +2806,11 @@ impl std::fmt::Debug for OfflineInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "subscriptions: {}, offline_messages: {}, inflight_messages: {}, created_at: {}",
+            "subscriptions: {}, offline_messages: {}, inflight_messages: {}, in_inflight_pids: {}, created_at: {}",
             self.subscriptions.len(),
             self.offline_messages.len(),
             self.inflight_messages.len(),
+            self.in_inflight_pids.len(),
             self.created_at
         )
     }
@@ -2574,6 +2877,7 @@ pub struct DefaultSession {
     pub subscriptions: SessionSubs,
     deliver_queue: MessageQueueType,
     outinflight: OutInflightType,
+    in_inflight: RwLock<InInflight>,
     conn_info: ConnectInfoType,
 
     created_at: TimestampMillis,
@@ -2612,6 +2916,7 @@ impl DefaultSession {
             state_flags.insert(SessionStateFlags::Connected);
         }
         let disconnect_info = disconnect_info.unwrap_or_default();
+        let in_inflight = InInflight::new(scx.clone(), listen_cfg.max_inflight.get());
 
         Self {
             id,
@@ -2620,6 +2925,7 @@ impl DefaultSession {
             subscriptions,
             deliver_queue,
             outinflight,
+            in_inflight: RwLock::new(in_inflight),
             conn_info,
 
             created_at,
@@ -2655,6 +2961,31 @@ impl SessionLike for DefaultSession {
     #[inline]
     fn out_inflight(&self) -> &OutInflightType {
         &self.outinflight
+    }
+
+    #[inline]
+    async fn in_inflight_add(&self, packet_id: NonZeroU16, qos: QoS) -> std::result::Result<bool, Reason> {
+        self.in_inflight.write().await.add(packet_id, qos)
+    }
+
+    #[inline]
+    async fn in_inflight_exist(&self, packet_id: &NonZeroU16) -> bool {
+        self.in_inflight.read().await.exist(packet_id)
+    }
+
+    #[inline]
+    async fn in_inflight_remove(&self, packet_id: &NonZeroU16) -> bool {
+        self.in_inflight.write().await.remove(packet_id)
+    }
+
+    #[inline]
+    async fn in_inflight_pids(&self) -> Vec<u16> {
+        self.in_inflight.read().await.pids()
+    }
+
+    #[inline]
+    async fn in_inflight_restore(&self, pids: &[u16]) {
+        self.in_inflight.write().await.restore(pids);
     }
 
     #[inline]

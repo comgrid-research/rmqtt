@@ -469,12 +469,24 @@ impl Entry for LockEntry {
         clear_subscriptions: bool,
         is_admin: IsAdmin,
     ) -> Result<OfflineSession> {
+        // [issue #573] The new connection's `clean_start` alone cannot decide
+        // whether the old session state is resumable: a kicked session with its
+        // own SEI=0 (v5) / CleanSession=1 (v3) ends when its Network Connection
+        // is closed on takeover, so no state may be handed over. Compute that
+        // from the kicked session itself while it is still in `peers`.
+        let discard_old = clean_start
+            || match self.session() {
+                Some(s) => !s.is_resumable().await,
+                None => false,
+            };
+
         log::debug!(
-            "{:?} LockEntry kick ..., clean_start: {}, clear_subscriptions: {}, is_admin: {}",
+            "{:?} LockEntry kick ..., clean_start: {}, clear_subscriptions: {}, is_admin: {}, discard_old: {}",
             self.session().map(|s| s.id.clone()),
             clean_start,
             clear_subscriptions,
-            is_admin
+            is_admin,
+            discard_old
         );
 
         if let Some(peer_tx) = self.tx().filter(|tx| !tx.is_closed()) {
@@ -515,8 +527,14 @@ impl Entry for LockEntry {
             }
         }
 
-        if let Some((s, _)) = self._remove(clear_subscriptions).await {
-            if clean_start {
+        // Note: `clear_subscriptions` is hard-coded to true by the remote
+        // cluster kick paths while a resumable old session must still hand its
+        // `OfflineInfo` back to the new node. Only `discard_old` decides
+        // whether the state is dropped; `clear_subscriptions` only requests
+        // router cleanup.
+        let clear = clear_subscriptions || discard_old;
+        if let Some((s, _)) = self._remove(clear).await {
+            if discard_old {
                 Ok(OfflineSession::Exist(None))
             } else {
                 match s.to_offline_info().await {
@@ -911,12 +929,15 @@ impl Shared for DefaultShared {
             p.retain = retain;
             p.qos = p.qos.less_value(opts.qos());
             p.packet_id = None;
-            if let Some(sub_ids) = sub_ids {
-                if let Some(p) = &mut p.properties {
-                    p.subscription_ids = sub_ids;
-                }
+            // The forwarded copy carries exactly the Subscription Identifiers of
+            // the subscription that matched; when the subscription has none the
+            // list must be emptied, not left as the publisher's [MQTT-3.3.4-4].
+            // A message without properties, e.g. from an MQTT 3.1.1 publisher,
+            // gets them only when there is an identifier to carry.
+            if p.properties.is_some() || sub_ids.is_some() {
+                p.properties.get_or_insert_with(Default::default).subscription_ids =
+                    sub_ids.unwrap_or_default();
             }
-            // p.properties.subscription_ids = sub_ids;
 
             let (tx, to) = if let Some((tx, to)) = self.tx(&client_id) {
                 (tx, to)

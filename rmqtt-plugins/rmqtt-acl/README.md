@@ -66,7 +66,10 @@ rules = [
 |--------|-------------|
 | `"all"` | Match any client |
 | `{ user = "username" }` | Match by username |
+| `{ user = { eq = "username" } }` | Same as `{ user = "username" }`; `eq` is always literal (the bare `"all"` matcher is a wildcard, `{ user = { eq = "all" } }` is not) |
+| `{ user = { prefix = "dev-" } }` | Match usernames starting with `dev-` (must not be empty). On an `allow` rule, `password`/`superuser` then apply to **every** matching username (`deny` rules ignore them) |
 | `{ ipaddr = "127.0.0.1" }` | Match by IP address |
+| `{ ipaddr = "192.168.1.0/24" }` | Match by CIDR range (IPv4 or IPv6) |
 | `{ clientid = "client123" }` | Match by client ID |
 
 **`<action>`**:
@@ -98,8 +101,7 @@ The plugin loads config via `scx.plugins.load_config_default::<PluginConfig>("rm
 
 | Hook Type | Purpose |
 |-----------|---------|
-| `ClientConnected` | Pre-compute topic placeholders (`%c`, `%u`) and ACL rules per client |
-| `ClientDisconnected` | Clean up per-client cached topic filters |
+| `ClientConnected` | Validate placeholder values (`%c`, `%u`) and log warnings; placeholders are matched per request (no per-connection tree entries) |
 | `ClientAuthenticate` | Evaluate ACL rules for the connection: a matching `allow` rule allows it, a matching `deny` rule rejects it, and no matching rule denies it (`NotAuthorized`). Runs after auth plugins with higher hook priority (e.g. rmqtt-auth-http default priority = 100 vs this plugin's default 10) |
 | `ClientSubscribeCheckAcl` | Check subscribe ACL, return `SubscribeAclResult` |
 | `MessagePublishCheckAcl` | Check publish ACL, return `PublishAclResult` |

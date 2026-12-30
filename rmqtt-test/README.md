@@ -174,6 +174,56 @@ configs/
   plugin-topic-rewrite/      # topic-rewrite publish + subscribe rules (1938 / 5408)
   plugin-p2p/                # p2p-messaging prefix and suffix modes (1939 / 5409)
   plugin-bridge-origin/      # bridge-origin marker detection, file log (1940 / 5410)
+  issue558-acl-granted/      # issue #558: the grant list before revocation - plain
+                             # subscriber vs $share member on one inner filter
+                             # (1911 MQTT / 5411 gRPC / 6061 http-api)
+  issue558-acl-revoked/      # issue #558: the rule set after revocation - SUBACK 0x80
+                             # for both the plain and the shared form (1912 / 5412 / 6062)
+  issue558-restore-granted/  # issue #558 on the restore path, phase 1: grant in place,
+                             # session persisted to sled (1913 / 5413 / 11913)
+  issue558-restore-revoked/  # phase 2: same sled store, same listener, bob revoked (1913);
+                             # phase 3 reuses the pair to price the stale membership
+                             # (split load, offline banking) plus a clean_start control
+  issue-acl-placeholder/     # 2026-12-04 security report: the reporter's `dev/%c/#`
+                             # rule set verbatim, two named accounts, no anonymous
+                             # access (1914 MQTT / 5415 gRPC)
+  issue-acl-placeholder-user/  # the same defect through `%u`: an `ipaddr` Connect
+                             # rule so a client-chosen username reaches `user/%u/#`
+                             # (1917 / 5417)
+  issue-session-takeover/    # 2026-12-04 security report: `home/<user>/#` per account
+                             # plus `deny all`, persistent sessions, for the
+                             # cross-username takeover reproductions (1916 / 5416)
+  issue-acl-core-placeholder/  # the built-in ACL path: only `rmqtt-auth-http` runs,
+                             # a mock backend returns `dev/${clientid}/#` plus
+                             # `deny all` so the rule array in `AuthInfo` decides
+                             # (1918 / 5418, mock auth on 19018)
+  issue-acl-autosub/         # the auto-subscription path: only
+                             # `rmqtt-auto-subscription` runs, the rule is
+                             # `as/${clientid}/#`, so a `+` client id must skip it
+                             # (1919 / 5419)
+  issue-session-takeover-anon/     # finding 2 boundary: CONNECT is open and
+                             # `home/#` is granted, so only the username check can
+                             # refuse an anonymous <-> named takeover (1920 / 5420)
+  issue-session-takeover-rotate/   # finding 2 boundary: `alice` may CONNECT with
+                             # any password (credential rotation), so the same
+                             # username must still resume (1921 / 5421)
+  issue-session-takeover-storage/  # finding 2 over a broker restart: sled-backed
+                             # persistent sessions, rebuilt by
+                             # `rebuild_offline_sessions` (1922 / 5422)
+  issue-topic-rewrite-placeholder/ # finding 1 through the topic rewrite:
+                             # `sraw/#`/`praw/#` -> `x/${clientid}/y`,
+                             # `uraw/#` -> `u/${username}/y`, and the
+                             # placeholder-last `wraw/#` -> `w/${clientid}`,
+                             # `hraw/#` -> `h/${username}` (1923 / 5423)
+  issue-acl-wildcard-escalation/ # 2026-12-15 security report: a `news/+` rule
+                             # must not authorize a `news/#` request (1942 / 5442)
+  issue580-acl-takeover/     # issue #580: placeholder tree entries owned by
+                             # session.id; auth-http mock parks the old Will
+                             # ACL check (1928 / 5424, mock auth 19026)
+  issue579-acl-placeholder/  # issue #579: placeholder residue/leak fixture
+                             # (1929 / 5425, mock auth 19027)
+  issue579-acl-race/         # issue #579: placeholder first-packet race fixture
+                             # (1927 / 5426, rmqtt-acl only)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -231,17 +281,17 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (132 cases) — MQTT 3.1.1
+### `functional_v311` (198 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
 | Connect | `connect_v311` / `empty_client_id` / `multiple_connections` / `session_present_fresh` / `wrong_protocol_name` / `unsupported_level` / `reserved_flag` / `second_connect` [MQTT-3.1.0-2] / `long_client_id` / `client_id_65535` / `assigned_client_id` / `invalid_utf8_client_id` / `invalid_utf8_username` / `invalid_utf8_will_topic` / `username_flag_mismatch` / `password_flag_mismatch` / `will_flag_zero_but_qos_set` / `will_qos3` / `will_not_fire_on_rejected_connect` |
-| Pub/Sub | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
-| QoS 2 / resume | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` |
+| Pub/Sub | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `topic_name_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
+| QoS 2 / resume | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` / `issue575_stray_puback_resume_control_v311` / `issue575_stray_puback_does_not_complete_qos2_v311` (issue #575: a stray QoS 1 PUBACK must not complete an in-flight QoS 2 exchange; the resumed session still resends the unacknowledged QoS 2 PUBLISH with DUP=1 and its original packet id) |
 | Retained | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | Last Will | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
-| Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` |
-| Session | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` |
+| Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` / `issue582_small_keepalive_deadline_v311` / `issue582_odd_keepalive_not_closed_early_v311` (issue #582: silent connections with KA < 6 s close within `[1.5 x KA, ceil(1.5 x KA) + slack]`, and odd KA values never close before the 1.5 x bound) |
+| Session | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6] (issue #573: a live CleanSession=1 session taken over with CleanSession=0 must answer `session_present = 0` and inherit no subscription) / `takeover_cleansession_positive_resumes_v311` (a live CleanSession=0 session still resumes with `session_present = 1` and its subscription) / `takeover_cleansession_disconnect_control_v311` / `issue589_takeover_old_clean_session0_will_published_v311` / `issue589_takeover_clean_session1_will_published_control_v311` (issue #589: takeover of a live CleanSession=0 connection must publish the old Will — v3.1.1 has no Will Delay; the CleanSession=1 control also publishes it) |
 | Wildcard | `wildcard_plus` / `hash` / `case_sensitive` / `leading_slash` / `hash_not_last` / `overlap` / `empty_levels` |
 | Auth / dollar / shared | `auth_empty_client_id_fail` / `auth_connect_disconnect_sequence` / `dollar_topics` / `dollar_topics_non_leading_v311` [MQTT-4.7.2-1] / `shared_sub_v311` |
 | Boundary | `max_client_id` / `long_topic` / `empty_payload` / `large_payload` / `special_chars_topic` / `rapid_subscribe` / `remaining_length_max` |
@@ -258,15 +308,18 @@ and boundary scenarios:
 | Topic rewrite (`plugin-topic-rewrite`) | `plugin_topic_rewrite_publish_action` — a PUBLISH to `rw/pub/a/b` reaches subscribers as `rw/out/a/b` and no longer routes on the original topic; `plugin_topic_rewrite_subscribe_action` — `rw/sub/old/y` and its `$share/g/rw/sub/old/y` form are both rewritten to `rw/sub/new/y` (the hook sees the filter with `$share/<group>/` already stripped) |
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
+| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder grants (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new connection is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — stateless placeholder matching guard: no connection may insert a placeholder branch into `rule.topics.tree` (only the static `static/#` control branch is visible) |
+| Issue #571 ACL matcher follow-ups (self-managed brokers, 1961–1963 / 5461–5463) | `issue571_user_eq_all_is_literal_v311` — bare `"all"` is `User::All`, while `{ user = { eq = "all" } }` matches only the literal username `all`; `issue571_deny_ignores_password_superuser_v311` — a `deny` rule silently ignores `password` / `superuser` (current behaviour pinned); `issue571_empty_eq_matches_empty_username_v311` — empty `eq` matches only a zero-length username |
+| Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
 
-### `functional_v5` (120 cases) — MQTT 5.0
+### `functional_v5` (173 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
 | Connect / CONNACK | `connect_v5` / `connect_v5_reason_codes` / `connect_v5_session_present_fresh` / `connect_v5_wrong_protocol_name` / `connect_v5_unsupported_level` / `connect_v5_reserved_flag` / `connect_v5_second_connect` / `connect_v5_client_id_too_long` / `connect_v5_auth_method_rejected` (0x8C) / `connack_capabilities_v5` / `connack_receive_max_echo_v5` / `connack_assigned_client_id_v5` / `assigned_clientid_v5` / `v5_empty_clientid_cleanstart0_rejected` |
 | Connect negative (🐞 expected-fail) | `connect_v5_will_flag_zero_but_qos_set` / `connect_v5_will_flag_zero_but_retain_set` [MQTT-3.1.2-11/12] — registered broker defects |
 | Pub/Sub | `pubsub_v5_qos0` / `pubsub_v5_qos1` / `pubsub_v5_qos2` / `pubsub_v5_qos1_ordering` / `qos_downgrade_v5_matrix` / `publish_properties_passthrough_v5` |
-| Session | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` |
+| Session | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` / `session_takeover_sei0_live_v5` [MQTT-3.1.4-3 / MQTT-4.1.0-2] (issue #573: a live session with explicit SEI=0 taken over with CleanStart=0 must answer `session_present = 0` and inherit no subscription) / `session_takeover_sei_absent_live_v5` (SEI property absent, section 3.1.2.11.2) / `session_takeover_sei0_disconnect_control_v5` / `session_takeover_sei_positive_resumes_v5` (a live SEI=60 session still resumes with `session_present = 1` and its subscription) |
 | Server DISCONNECT on teardown | `takeover_sends_disconnect_0x8e_v5` [MQTT-3.1.4-3] — FIXED, now PASSing (see the note below): the v5 DISCONNECT is sent while the sink's write half is still open, so the taken-over Client gets Reason Code 0x8E and only then the close |
 | Flow control | `flow_control_v5` / `flow_control_v5_inflight_cap_strict` |
 | Flow-control negative (🐞 expected-fail) | `flow_control_v5_receive_max_violation` [MQTT-4.9.0-1/2] — registered broker defect (no DISCONNECT 0x93) |
@@ -274,18 +327,25 @@ and boundary scenarios:
 | Shared subscription | `shared_sub_v5` / `shared_sub_v5_malformed_filter` |
 | Retain handling | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
 | Message expiry | `publication_expiry_v5` / `message_expiry_v5_forwarded` / `message_expiry_v5_queued_drop` |
-| Will | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` |
-| Packet size / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `server_keepalive_v5` |
+| Will | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` / `issue586_takeover_old_sei0_delayed_will_published_control_v5` / `issue586_takeover_will_delay_zero_control_v5` / `issue586_takeover_will_delay_clean_start_control_v5` (issue #586: an old SEI=0 session ends on takeover, so its delayed Will is published) / `issue589_takeover_old_sei60_will_delay_zero_v5` / `issue589_takeover_old_sei60_will_delay_absent_v5` / `issue589_takeover_old_sei60_will_delay_positive_resumed_control_v5` / `issue589_takeover_old_sei60_will_delay_positive_clean_start_v5` / `issue589_offline_delayed_will_clean_start_takeover_v5` (issue #589: takeover of a live SEI=60 connection with Will Delay 0 or absent publishes the old Will, and the exact arm also asserts `DISCONNECT 0x8E`; only CleanStart=0 on a resumable session with Will Delay > 0 suppresses it; CleanStart=1 and an offline pending Will publish immediately) |
+| Packet size / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `issue596_publish_at_max_packet_size_v5` / `issue596_publish_at_max_packet_size_hdr3_v5` (issue #596: Maximum Packet Size bounds the total packet size, so a forwarded PUBLISH of exactly the limit — and 1-3 bytes below it depending on the fixed-header length — must be delivered, not discarded; both cases calibrate the forwarded overhead and assert M+1 is still dropped) / `server_keepalive_v5` |
 | Request/Response & properties | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | Subscription options | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | Retained | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
-| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` |
+| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` / `issue574_pubrec_below_0x80_control_v5` / `issue574_negative_pubrec_no_pubrel_v5` [MQTT-4.3.3-4/9, MQTT-4.4.0-2] / `issue574_negative_pubrec_releases_inflight_v5` (issue #574: a PUBREC >= 0x80 completes the exchange — no PUBREL, and the out_inflight slot is released; 0x00 / 0x10 still yield PUBREL) / `issue575_stray_puback_no_ack_control_v5` / `issue575_stray_puback_does_not_complete_qos2_v5` (issue #575: a stray QoS 1 PUBACK for an in-flight QoS 2 PUBLISH must not complete the exchange or replenish the Receive Maximum quota) |
 | Wildcard | `wildcard_v5_case_sensitive` / `wildcard_v5_leading_slash` |
 | Reason codes (MAY-level) | `reason_code_v5_puback_no_matching_subscribers` / `reason_code_v5_unsuback_no_subscription` — assert a legal reason code (0x00 or 0x10 / 0x11) |
 | Response/Problem Information (info) | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` — record-type observations, never failures |
 | Protocol errors | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | Disconnect | `disconnect_reason_v5` |
-| Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) |
+| Issue #588 (illegal DISCONNECT Session Expiry Interval on an SEI=0 session) | `issue588_disconnect_nonzero_sei_on_sei0_v5` / `issue588_disconnect_nonzero_sei_on_sei_absent_v5` / `issue588_disconnect_nonzero_sei_reason_0x04_v5` — a DISCONNECT carrying a non-zero Session Expiry Interval on a CONNECT SEI=0 session (explicit zero or absent property; any Reason Code and any non-zero value) is a Protocol Error section 3.14.2.2.2: the broker must send DISCONNECT 0x82 and close [MQTT-4.13.1-1], and the SEI=0 session is discarded [MQTT-4.1.0-2]; `issue588_disconnect_nonzero_sei_preserves_will_v5` — the illegal packet is not a valid DISCONNECT, so the Will is still published [MQTT-3.1.2-8]; controls: `issue588_disconnect_explicit_zero_sei_control_v5` (DISCONNECT SEI=0 on a CONNECT SEI=0 session is valid) and `issue588_connect_sei60_disconnect_sei120_control_v5` (a non-zero override after CONNECT SEI=60 is legal and keeps the session with its offline message) |
+| Issue #585 (takeover racing DISCONNECT with Session Expiry Interval = 0) | `issue585_disconnect_sei0_open_tcp_takeover_v5` — a SEI=60 session that sends DISCONNECT rc=0x00 with SEI=0 and leaves TCP open has its session end when the takeover closes that connection [MQTT-3.1.4-3 / MQTT-3.1.2-11.2]: the CleanStart=0 takeover must answer session_present=0 and inherit no subscription [MQTT-3.2.2-3]; `issue585_disconnect_sei0_closed_tcp_control_v5` — the same with TCP closed right after DISCONNECT; resume controls: `issue585_disconnect_sei_absent_takeover_resumes_control_v5` (DISCONNECT without an SEI property keeps the CONNECT SEI=60, so the takeover must answer session_present=1 and deliver) and `issue585_disconnect_sei120_takeover_resumes_control_v5` (a legal SEI=120 override still resumes) |
+| Issue #593 (No Local on a Shared Subscription) | `issue593_no_local_shared_v5` — SUBSCRIBE to a `$share/<group>/<topic>` filter with No Local = 1 is a Protocol Error [MQTT-3.8.3-4] and must be answered with DISCONNECT 0x82 followed by closing the connection [MQTT-4.13.1-1]. Controls: the same shared filter with No Local = 0, and a plain filter with No Local = 1, are both granted |
+| Issue #594 (Subscription Identifier in a client PUBLISH) | `issue594_publish_sub_id_v5` — a QoS 1 PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 [MQTT-3.3.4-6] and delivered to nobody; the control phase (same PUBLISH without the property) asserts S1 (no identifier) receives none and S2 (identifier 7) receives `[7]`. Cluster (broadcast / raft) variants live in `functional_v5_cluster` |
+| Follow-up to #594 (retained-on-subscribe Subscription Identifier) | `retain_sub_id_v5` — a retained message delivered on SUBSCRIBE must carry the matching subscription's Subscription Identifier [MQTT-3.3.4-3]: after a retained QoS 1 PUBLISH is stored, S1 (plain) must receive it with no identifier and S2 (identifier 7) must receive `[7]`; a live non-retained control publish on the same topic asserts `[7]` already works there. Cluster variants live in `functional_v5_cluster` |
+| Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
+| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` — the placeholder-tree takeover race over MQTT 5.0 (SUBSCRIBE and PUBLISH); same deterministic Will-ACL park as the v3.1.1 cases |
+| Issue #579 (`issue579-acl-race`) | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` — the first SUBSCRIBE/PUBLISH race over MQTT 5.0 (pipelined raw TCP) |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
 | Flapping protection (the `flapping` config) | `flapping_ban_v5` — the first 3 CONNECTs are all answered 0x00; from the 4th on the connection is refused with **0x8A** (Banned) and `$SYS/brokers/{node}/flapping/banned` carries a notice with `"dimension":"clientid"` and `"count":4`; once `ban_time` lapses a single CONNECT goes through (which proves the offending window was discarded, i.e. no "release then instant re-ban") |
@@ -293,6 +353,8 @@ and boundary scenarios:
 | Flapping observers (the `flapping-order` config) | `flapping_observer_order_v5` — 4 CONNECTs (`max_count`) are sent and the 4th is refused with 0x8A; `GET /api/v1/metrics/1` must show `client_connect` moving by exactly 4, refused one included. A refusal returns `proceed = false` and truncates the `ClientConnect` chain, so the gate has to sit below the `Priority::MAX` observers (`rmqtt-counter`, `rmqtt-web-hook`) — the case fails if it runs first and the counter never sees the refused CONNECT |
 | Message storage (the `plugin-msg-store` config) | `plugin_msg_store_replays_to_later_subscriber` — a message published while **nobody** was subscribed is replayed when a client subscribes afterwards (`storage.type = "ram"`, no retainer in the fixture), and the replayed copy carries `message_expiry_interval <= 60`; `plugin_msg_store_drops_expired_message` — a message with `Message Expiry Interval = 1s` is gone after 2.5s, followed by a positive-control publish that proves the subscription was live all along |
 | Listener quotas and `$limit`/`$exclusive` (the `plugin-limits` config) | `plugin_limit_max_subscriptions` — the 3rd filter of one session is refused in the SUBACK and never matches, while a granted filter still delivers; `plugin_limit_max_topic_levels` — a 4-level filter is refused, a 3-level one granted; `plugin_limit_max_qos_allowed` — a QoS 2 request is granted as **QoS 1** (SUBACK 0x01) and delivered at QoS 1; `plugin_limit_subscription_forms` — `$limit/1/lk/x` and `$exclusive/lk/y` each admit exactly one subscriber (the second is refused) and both prefixes are stripped, so the plain topic is what gets published. Refusals are asserted as "not granted" plus "no routing effect", because `Session::subscribes_v5` currently collapses every per-filter error to `UnspecifiedError` (0x80) rather than `QuotaExceeded` (0x97) |
+| ACL revocation vs shared-group membership (the `issue558-acl-granted` / `issue558-acl-revoked` configs, issue #558) | `issue558_shared_member_does_not_starve_plain_subscriber_v5` — Alice holds the plain filter and Bob+Carol the `$share/g/...` form of the same inner filter; 4 publishes arrive as `alice=4, bob+carol=4` (exactly one copy per message, both members used), so a shared member cannot consume a plain subscriber's copy; `issue558_shared_subscribe_reason_code_v5` — after the revocation Bob's shared **and** plain filters both fail with **0x80** (`UnspecifiedError`, the single `rmqtt-acl` failure code — 135 only comes from the core `AuthInfo` rules), while `public/#` and Alice's shared filter stay granted; `issue558_acl_reload_refused_v5` — `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` answers **503** (plugin registered immutable) and does not swap the rule set; `issue558_acl_sees_stripped_filter_v5` — a grant written only as `$share/g/...` authorizes nothing, because the hook is handed the stripped inner filter |
+| Restore-time re-authorization (the `issue558-restore-granted` / `issue558-restore-revoked` configs, issue #558, 🐞 expected-fail) | `issue558_restored_shared_member_survives_revocation_v5` — bob subscribes `$share/g/...` while the grant is in place (`clean_start = 0`, SEI 3600), the broker is then restarted onto the **revoked** rule set on the same sled directory and the same listener address; bob reconnects with `session_present = 1`, his fresh SUBSCRIBE is refused with 0x80, and he still receives **4/4** shared messages. The subscription comes back from `rebuild_offline_sessions`, which calls `router.add` without an ACL check, and a client that reconnects with a present session never re-subscribes. Alice keeps getting her own 4 plain copies, so the loss is the group's work item, not her delivery; `issue558_revoked_member_splits_shared_load_v5` — the same restart, but `carol` (entitled to the inner filter under the new rules) joins the group afterwards, so the leak is measured as lost work instead of a bare recv: 4 publishes arrive as `alice=4, carol=2, bob=2`, i.e. half of the single-copy stream goes to a client whose grant is gone; `issue558_revoked_offline_member_banks_shared_messages_v5` — bob never reconnects, yet the restored membership alone makes the broker bank **4/4** shared messages in his offline queue and replay them on resume, without a single SUBSCRIBE being checked against the new rules; `issue558_clean_start_reconnect_drops_stale_shared_member_v5` — positive control (not expected-fail): `clean_start = 1` (the `DELETE /api/v1/clients/{id}` effect) discards the stale session, bob's fresh SUBSCRIBE is refused with 0x80, and carol takes all 4 copies |
 
 > **Expected-fail cases (🐞)**: they execute fully but assert behaviors the
 > broker does not implement yet (registered conformance gaps). A failure is
@@ -301,18 +363,104 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 120 cases: the default-config group runs 107 of them and
-> the other 13 need a different broker config, so they are split into eight
+> `functional_v5` totals 173 cases: the default-config group runs 143 of them and
+> the other 30 need a different broker config, so they are split into sixteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
 > `functional_v5@flapping` (2), `functional_v5@flapping-order` (1),
-> `functional_v5@plugin-msg-store` (2) and `functional_v5@plugin-limits` (4).
-> A full `--suites functional_v5 --workers 1` run reports
-> `Total: 120 | Passed: 114 | Failed: 0 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
-> — no bare failures left:
-> `topic_alias_v5_over_max`, the last one, flipped to PASS once the Topic Alias
-> Maximum the Server advertises started being enforced (see below).
+> `functional_v5@plugin-msg-store` (2), `functional_v5@plugin-limits` (4),
+> `functional_v5@issue558-acl-granted` (3),
+> `functional_v5@issue558-acl-revoked` (1),
+> `functional_v5@issue558-restore-granted` (4),
+> `functional_v5@issue-acl-placeholder` (1),
+> `functional_v5@issue-acl-placeholder-user` (1),
+> `functional_v5@issue-session-takeover` (3) (the security-report
+> reproductions described below), `functional_v5@issue580-acl-takeover` (2,
+> the issue #580 placeholder-tree takeover cases) and
+> `functional_v5@issue579-acl-race` (2, the issue #579 placeholder
+> first-packet race/leak cases).
+> A full `--suites functional_v5` run reports
+> `Total: 173 | Passed: 164 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> — all four issue #585 cases pass after the fix; the issue #586 case
+> (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
+> control — an old SEI=0 session ends on takeover, so its delayed Will is
+> published (MQTT 5.0 3.1.4 non-normative note); all five issue #589 takeover
+> Will cases pass after the fix; all six issue #588 illegal-DISCONNECT cases
+> pass after the fix; the
+> fifteen placeholder reproductions and the three takeover reproductions pass
+> (see below), and `topic_alias_v5_over_max` flipped to PASS once the Topic
+> Alias Maximum the Server advertises started being enforced.
+
+> **Security reproductions (external reports, 2026-12-04, 2026-12-13 and 2026-12-15).**
+> Forty-three cases — thirty-seven in `functional_v311`, five in
+> `functional_v5`, and one in `chaos` (the cross-node case, which owns its two
+> broadcast nodes) — pin the findings.
+> `security_acl_placeholder_*` (27) shows that a `%c` / `%u` value that is a
+> wildcard level (`+`, a `#` in the last level, a `/`-separated segment that is
+> `+`), that contains `/`, that contains `+`/`#` inside a level (`a+b`), or that
+> is absent or empty, widens or collapses the per-device rule onto another
+> client's subtree — on **both** the read and the write side, in the filter
+> form, the `eq` form, in filters with several placeholders, with a
+> `$`-prefixed identity, through the built-in ACL (`${clientid}` in an
+> `rmqtt-auth-http` rule set), through an automatic subscription
+> (`${clientid}` in `rmqtt-auto-subscription`), and through a topic rewrite
+> (`${clientid}` / `${username}` in `rmqtt-topic-rewrite`'s `dest_topic`, where
+> the spliced value would become the rewritten filter/topic itself). The
+> follow-up report (2026-12-13, `rmqtt/rmqtt#572`) added three cases for the
+> *scoping* of the `eq` form: an `eq` rule with `%c` / `%u` is expanded per
+> client but was stored in the rule's shared exact-match set, so one client
+> inherited another client's expanded exact topic — subscribe and publish — and
+> the entry outlived the producer's disconnect
+> (`security_acl_placeholder_eq_cross_client_v311`,
+> `_eq_disconnect_residue_v311`, `_eq_username_v311`, the first also keeping a
+> static `eq` entry as a control that the fix does not narrow it). **All
+> twenty-seven are fixed and pass**: the substitution is refused unless the value is one literal topic
+> level, so the rule matches nothing (or the entry is skipped) and the trailing
+> `deny` decides — an error would drop the whole rule array and leave no
+> `AuthInfo` — and an `eq` entry with a placeholder is expanded for the requesting
+> client on the spot instead of being stored, so it authorizes only the client
+> that produced it. The 2026-12-15 report added four subscribe-filter
+> wildcard-escalation cases: a rule of `news/+` must not authorize a `news/#`
+> request (nor `+` authorize `#`, nor `news/+/+` authorize `news/+/#`), while
+> `news/#` keeps allowing the narrower `news/+` and refusing `other/#`
+> (`security_acl_subscribe_filter_*_v311`). **Those four are fixed and pass
+> too**: the subscribe ACL now checks whether the requested filter is covered by
+> a rule filter (`TopicTree::covers_filter`); publish ACL matching, exact `eq`
+> entries and placeholder expansion are unchanged.
+> `security_session_takeover_*` (12: four reproductions — offline on
+> both protocol versions, **online**, and "resume after a refusal" — plus the
+> `clean_session = 1` boundary lock on both versions, two
+> `*_same_user_control_*` controls, an anonymous↔named pair, a
+> password-rotation lock, a session rebuilt from `rmqtt-session-storage`
+> across a broker restart, and a **cross-node** case in `chaos` where the
+> session lives on another node and only the kick's `OfflineInfo` carries the
+> username) shows that a takeover
+> by a different username used to be answered with `session_present = 1` and
+> deliver the previous user's queued and later messages — **fixed**: such a
+> takeover is now refused with `0x05` (v3.1.1) / `0x87` (v5) *before* the kick,
+> so an online session is not even disconnected and a stored one survives the
+> refusal; `clean_start = 1` still takes over but hands nothing over, and the
+> same-user controls keep resuming normally (a rotated password included).
+> Fixtures:
+> `configs/issue-acl-placeholder/` (MQTT 1914),
+> `configs/issue-acl-placeholder-user/` (1917),
+> `configs/issue-acl-core-placeholder/` (1918 + mock auth on 19018),
+> `configs/issue-session-takeover/` (1916),
+> `configs/issue-acl-autosub/` (1919),
+> `configs/issue-session-takeover-anon/` (1920),
+> `configs/issue-session-takeover-rotate/` (1921) and
+> `configs/issue-acl-wildcard-escalation/` (1942).
+
+> **Issue #580 follow-up (2026-12-22).** Six `functional_v311` and two
+> `functional_v5` cases in `configs/issue580-acl-takeover/` cover the
+> placeholder-tree ownership race: a taken-over connection's asynchronous
+> `ClientDisconnected` used to delete the new connection's `Some(client_id)`
+> tree entries, and entries now carry the full connection `Id` (`session.id`).
+> The mock `rmqtt-auth-http` backend parks the old session's Will publish ACL
+> check until the new expansion is verified; `issue580_acl_tree_no_leak_v311`
+> additionally guards the tree cleanup against leaking entries. All eight pass
+> after the fix.
 
 > **Four issue #513-related cases are deliberately NOT marked expected-fail
 > (🐞).** Each asserts spec-required behaviour: a retained message's `Message
@@ -384,15 +532,26 @@ and boundary scenarios:
 > fails. `topic_alias_v5_zero` still PASSes (the broker does refuse alias 0,
 > promptly), and `over_max` PASSes now that the maximum is enforced.
 
-### `functional_v5_cluster` (1 case) — two-node cluster end-to-end reproduction
+### `functional_v5_cluster` (5 cases) — cluster end-to-end reproductions
 
 | Case | Description |
 |------|-------------|
 | `qos2_pubrel_resume_collision_cluster` | Cluster-path end-to-end reproduction of the packet-id collision: remote delivery is not `mark_forwarded` on the receiving node, so a stored message loaded during cross-node session resume races with owed PUBREL re-sends |
+| `issue594_publish_sub_id_cluster_broadcast_v5` | Issue #594 against a two-node `rmqtt-cluster-broadcast` cluster (`configs/cluster-broadcast-sled/`, MQTT 1886/1887): subscribers on node 1, publisher on node 2; control PUBLISH (no property) then the PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 and delivered to nobody |
+| `issue594_publish_sub_id_cluster_raft_v5` | Same as above against a three-node `rmqtt-cluster-raft` cluster (`configs/cluster-raft-sled/`, MQTT 1888/1889/1890; waits for leader election/convergence before the control phase) |
+| `retain_sub_id_cluster_broadcast_v5` | Retained-on-subscribe Subscription Identifier (follow-up to #594) against a two-node `rmqtt-cluster-broadcast` cluster: retained PUBLISH stored on node 2, S1/S2 subscribe on node 1; S2 (identifier 7) must receive the retained message with `[7]` [MQTT-3.3.4-3], live control stays `[7]` |
+| `retain_sub_id_cluster_raft_v5` | Same as above against a three-node `rmqtt-cluster-raft` cluster |
 
 The test owns the two nodes: an address that already accepts TCP connections is
 **reused** (the original manual two-terminal flow), a missing one is **spawned**
-from `configs/pubrel-collision-cluster/node{N}/` and killed on exit. The suite is
+from `configs/pubrel-collision-cluster/node{N}/` and killed on exit. The two
+issue #594 cases always spawn their own nodes — `configs/cluster-broadcast-sled/node{1,2}/`
+(MQTT 1886/1887) and `configs/cluster-raft-sled/node{1,2,3}/` (MQTT 1888/1889/1890) —
+kill them on exit, and write `target/cluster-issue594-{broadcast,raft}-node{N}.log`. The two
+retain Subscription Identifier cases copy the broadcast / raft fixture node configs into
+`target/retain-subid-cluster/<cluster>/nodeN/rmqtt.toml` with `rmqtt-retainer` added to
+`plugins.default_startups` (the shared fixtures do not start the retainer plugin) and write
+`target/cluster-retain-subid-{broadcast,raft}-node{N}.log`. The suite is
 never part of the default full run (so it cannot break the single-node suites),
 and it must run with `--no-broker`:
 
@@ -488,7 +647,11 @@ them under the circuit mutex.
 
 Both window types get the **same** load shape and one case each, so the report
 reads as an A/B. The `TimeBased` pair reproduces the defect (red until fixed);
-the `CountBased` pair is the positive control and must stay green.
+the `CountBased` pair is the positive control and must stay green. Since 0.25.0
+the **shipped default is `CountBased`**, so the `TimeBased` pair guards an option
+that is still supported but no longer recommended — it no longer describes what
+ships (`shipped_defaults_conflict()` fails the cases if the mirrored defaults
+drift).
 
 | Case | Arm | Load | Assertion |
 |------|-----|------|-----------|
@@ -574,3 +737,19 @@ rmqtt-test/
 ## 📄 License
 
 MIT OR Apache-2.0
+
+> **Issue #579 follow-up (2026-12-23).** Placeholder rules (`%c`, `%u`) are
+> now matched per request (stateless, like `eq_placeholders`) instead of being
+> expanded into the rule's `TopicTree` on `ClientConnected`; there is no spawn
+> to race the first packet and no per-connection tree entry to clean up. Cases:
+> `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` /
+> `issue579_first_subscribe_immediate_client_v311` /
+> `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5`,
+> `issue579_tree_residue_not_reclaimed_v311`,
+> `issue579_disconnect_before_expansion_no_leak_v311`,
+> `issue579_u_residue_isolation_v311`,
+> `issue579_placeholder_covers_filter_v311`,
+> `issue579_placeholder_publish_parent_match_v311` and the settled control
+> `issue579_settled_control_v311`; unit tests in
+> `rmqtt-plugins/rmqtt-acl/src/config.rs` cover stateless matching, filter
+> containment and load-time template validation.
